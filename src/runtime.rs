@@ -280,6 +280,7 @@ pub async fn run_with_modules(
         }
         let mut token = config.accounts[&name].bot_token.clone();
         if token.is_none() && !options.no_bot {
+            crate::botfather::settle().await;
             let username = crate::original::bot_username();
             match tokio::time::timeout(
                 Duration::from_secs(150),

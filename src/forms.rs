@@ -110,6 +110,8 @@ pub struct Key {
 pub struct Screen {
     pub text: String,
     pub pages: Vec<String>,
+    #[serde(skip)]
+    pub output_format: Option<crate::executor_output::PageFormat>,
     pub buttons: Vec<Vec<Key>>,
     pub html: bool,
     pub rich_html: Option<String>,
@@ -133,6 +135,7 @@ impl Default for Screen {
         Self {
             text: String::new(),
             pages: vec![],
+            output_format: None,
             buttons: vec![],
             html: false,
             rich_html: None,
@@ -392,16 +395,22 @@ impl Screen {
         );
         ensure!(
             self.text.len() <= 128 * 1024
-                && self.pages.iter().all(|s| if self.html {
-                    let value = crate::bot_requests::Text {
-                        text: s.clone(),
-                        parse_mode: crate::bot_requests::ParseMode::Html,
-                        entities: None,
-                    };
-                    std::panic::catch_unwind(|| value.parse(crate::output::MESSAGE_LIMIT, false))
+                && self.pages.iter().all(|s| {
+                    if self.output_format == Some(crate::executor_output::PageFormat::Rich) {
+                        s.encode_utf16().count() <= 32768
+                    } else if self.html {
+                        let value = crate::bot_requests::Text {
+                            text: s.clone(),
+                            parse_mode: crate::bot_requests::ParseMode::Html,
+                            entities: None,
+                        };
+                        std::panic::catch_unwind(|| {
+                            value.parse(crate::output::MESSAGE_LIMIT, false)
+                        })
                         .is_ok_and(|result| result.is_ok())
-                } else {
-                    s.encode_utf16().count() <= crate::output::MESSAGE_LIMIT
+                    } else {
+                        s.encode_utf16().count() <= crate::output::MESSAGE_LIMIT
+                    }
                 }),
             "form text too large"
         );
@@ -834,6 +843,8 @@ impl Forms {
                 appearances.extend(rich_styles.chunks(2).map(|r| r.to_vec()));
             }
             unit.rich_render = None;
+        } else if unit.screen.output_format == Some(crate::executor_output::PageFormat::Rich) {
+            unit.rich_render = Some(pages[page].clone());
         } else if let Some(source) = &unit.screen.rich_html {
             let mut rich = source.clone();
             for (index, key) in unit.screen.rich_buttons.iter().enumerate() {
@@ -886,6 +897,15 @@ impl Forms {
         }
         if pages.len() > 1 {
             let mut nav = vec![];
+            let output = unit.screen.output_format.is_some();
+            let disabled = || Key {
+                text: "·".into(),
+                action: Some(Action::Disabled),
+                url: None,
+            };
+            if output && page == 0 {
+                nav.push(disabled());
+            }
             if page > 0 {
                 nav.push(Key {
                     text: "‹".into(),
@@ -895,7 +915,11 @@ impl Forms {
             }
             nav.push(Key {
                 text: format!("{} / {}", page + 1, pages.len()),
-                action: Some(Action::Page { page }),
+                action: Some(if output {
+                    Action::Disabled
+                } else {
+                    Action::Page { page }
+                }),
                 url: None,
             });
             if page + 1 < pages.len() {
@@ -904,6 +928,9 @@ impl Forms {
                     action: Some(Action::Page { page: page + 1 }),
                     url: None,
                 });
+            }
+            if output && page + 1 == pages.len() {
+                nav.push(disabled());
             }
             rows.push(nav);
         }

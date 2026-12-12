@@ -1,6 +1,6 @@
 # Rich messages
 
-Reference: Ataraxia `122c2692391b1bfc40456270b7ff998c2ee10af8`,
+Reference: Ataraxia `49cfc85d92269a391c5cb988d8ad6bd908201ab2`,
 `ataraxia/inline/screens.py`.
 
 Documentation reviewed: Ataraxia docs branch `7f0a1ec0ed862ad24b73ecaeefc0f6ee67b10cbb`,

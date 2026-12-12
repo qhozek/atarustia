@@ -195,3 +195,25 @@ fn incomplete_surfaces_are_recorded_not_silently_marked_implemented() {
             .contains("Behavioral")
     );
 }
+
+#[test]
+fn command_audit_tracks_current_handlers_once() {
+    let audit = include_str!("../docs/COMMAND_AUDIT.md");
+    let rows: Vec<_> = audit.lines().filter(|s| s.starts_with("| [`.")).collect();
+    let m = manifest();
+    let commands = m["commands"].as_object().unwrap();
+    assert_eq!(rows.len(), commands.len());
+    for (name, command) in commands {
+        let link = format!(
+            "| [`.{name}`](https://git.break.wtf/xenside/ataraxia/src/commit/{}/{}#L{})",
+            atarustia::original::REVISION,
+            command["source"].as_str().unwrap(),
+            command["line"]
+        );
+        assert_eq!(
+            rows.iter().filter(|row| row.starts_with(&link)).count(),
+            1,
+            "{name}"
+        );
+    }
+}

@@ -19,6 +19,7 @@ pub mod content;
 pub mod database;
 pub mod dispatcher;
 pub mod emoji;
+pub mod executor_output;
 pub mod file_id;
 pub mod forms;
 pub mod gift_payload;

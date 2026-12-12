@@ -4,6 +4,16 @@ use grammers_client::{Client, message::Message};
 use grammers_session::types::PeerRef;
 use std::time::Duration;
 
+fn delay(settle: bool) -> Duration {
+    use rand::Rng;
+    let bounds = if settle {
+        10_000..=20_000
+    } else {
+        2_000..=5_000
+    };
+    Duration::from_millis(rand::thread_rng().gen_range(bounds))
+}
+
 pub fn extract_token(text: &str) -> Option<String> {
     text.split_whitespace().find_map(|part| {
         let part = part
@@ -35,7 +45,7 @@ impl Conversation {
         })
     }
     pub async fn ask(&mut self, text: &str) -> Result<Message> {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(delay(false)).await;
         let sent = tokio::time::timeout(
             Duration::from_secs(20),
             self.client.send_message(self.peer, text),
@@ -66,6 +76,20 @@ impl Conversation {
         .await;
     }
 }
+#[cfg(test)]
+#[test]
+fn pacing_bounds() {
+    for _ in 0..100 {
+        assert!((2000..=5000).contains(&delay(false).as_millis()));
+        assert!((10000..=20000).contains(&delay(true).as_millis()));
+    }
+}
+
+pub async fn settle() {
+    tracing::info!("No inline token yet. BotFather setup may take a minute or two");
+    tokio::time::sleep(delay(true)).await;
+}
+
 pub async fn provision(client: &Client, username: &str) -> Result<String> {
     ensure!(
         (5..=32).contains(&username.len())
@@ -102,6 +126,7 @@ pub async fn provision(client: &Client, username: &str) -> Result<String> {
                 let file = client
                     .upload_stream(&mut bytes.as_slice(), bytes.len(), "bot_pfp.png".into())
                     .await?;
+                tokio::time::sleep(delay(false)).await;
                 let message = client
                     .send_message(
                         conversation.peer,

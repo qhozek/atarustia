@@ -2,7 +2,7 @@
 use anyhow::Result;
 use serde_json::Value;
 use std::sync::OnceLock;
-pub const REVISION: &str = "122c2692391b1bfc40456270b7ff998c2ee10af8";
+pub const REVISION: &str = "49cfc85d92269a391c5cb988d8ad6bd908201ab2";
 pub const NAME: &str = "ataraxia";
 pub const CODENAME: &str = "Rise";
 pub const BOT_NAME: &str = "⛈️ ataraxia";

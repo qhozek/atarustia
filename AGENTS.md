@@ -2,7 +2,7 @@
 
 The user's requirement is a faithful copy of Ataraxia implemented in Rust, not a redesign or
 an independently designed userbot. Reference: https://git.break.wtf/xenside/ataraxia,
-current main, pinned for this port at 122c2692391b1bfc40456270b7ff998c2ee10af8.
+current main, pinned for this port at 49cfc85d92269a391c5cb988d8ad6bd908201ab2.
 
 - Preserve original public command names, argument semantics, messages, buttons, navigation,
   visuals and assets. Do not invent extra commands or rename commands to atarustia.

@@ -1,6 +1,6 @@
 # Original Premium emoji
 
-Reference: Ataraxia main `122c2692391b1bfc40456270b7ff998c2ee10af8`.
+Reference: Ataraxia main `49cfc85d92269a391c5cb988d8ad6bd908201ab2`.
 
 `src/emoji.rs` contains all 35 named icons from `inline/screens.py::ICONS`:
 original Telegram document IDs, custom-emoji alternative text, and separate plain

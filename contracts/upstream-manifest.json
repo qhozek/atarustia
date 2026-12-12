@@ -7073,7 +7073,7 @@
   },
   "extraction": {
     "argument_semantics": "human-reviewed scenarios, not inferred/proven from signatures",
-    "arguments_reviewed_revision": "122c2692391b1bfc40456270b7ff998c2ee10af8",
+    "arguments_reviewed_revision": "49cfc85d92269a391c5cb988d8ad6bd908201ab2",
     "missing_argument_contracts": [],
     "mode": "static AST and strict quoted YAML scalars; no imports/eval",
     "obsolete_argument_contracts": []
@@ -7096,9 +7096,9 @@
       "sha256": "e460ecad17f447ae8dc7cefa2481b29be2b1bd79ad79f4bcfcfa17e99b31d8c2"
     },
     "AI.md": {
-      "git_blob": "bdefadba0424f595794b9ebe3e7a60d762b36e4b",
+      "git_blob": "b2323e9562076106920fd7630a194bd7b0898f07",
       "mode": "100644",
-      "sha256": "b7c78e8da93ce8da2030f82a556c17b01809b2a3c93d5b01aac3f6cc7fbfd0ec"
+      "sha256": "171e355818241787dcf5be3b6a64960ca45780b339e2d0a21365e574e1015da9"
     },
     "Dockerfile": {
       "git_blob": "1f272bdc0248a94fb7138a60e834361a19186034",
@@ -7106,9 +7106,9 @@
       "sha256": "44bc10d11d761161af3c6f0fce44a68cb24626cbca5d8bce55ca088fbf4ab7cd"
     },
     "README.md": {
-      "git_blob": "eb8f8d7e6d31ee493dea6ef6a405d80f9a7ec52f",
+      "git_blob": "fe22274fb2446a607188ef907077daafec093566",
       "mode": "100644",
-      "sha256": "264e8b03015bd6fcc26ef7e209e26968fbe5352319e9721492cbf6eae9cabb66"
+      "sha256": "82870124209b753ed1a12197f28a7eb7cf5ff2ee990c3f5c1671b652beacbc4e"
     },
     "assets/2fa.txt": {
       "git_blob": "c8ce0dd5791fedb49162585a9027ec3f1e8b0f89",
@@ -7221,19 +7221,19 @@
       "sha256": "511304bc3119ca9371c4e2c002f520065d3280b8f890458647ec222be460ad9e"
     },
     "ataraxia/inline/list.py": {
-      "git_blob": "39a54035bdb29428a3f1ab6eacf47ef848056405",
+      "git_blob": "e38e28cb3683c0bef2b68d7427c9f5d4ee3ef2fd",
       "mode": "100644",
-      "sha256": "2bb85c51178a79c1041d5fba3a10f867eb4aa11c967ebe8e48f0379a8ec43274"
+      "sha256": "b2e3ff9bd52ff240281d0f925892097f00520d722a9876a67c92b1d957c36643"
     },
     "ataraxia/inline/screens.py": {
-      "git_blob": "f57e317be15a5efca0f7fcb4be0cda18b22eaeb9",
+      "git_blob": "9242c4d48e1686b7787481f738dc6d2b09ba7519",
       "mode": "100644",
-      "sha256": "cb94e0540b551e7f1ad57602de46118ac6d742bd3ca7dcfc36e171c05a5ec0f0"
+      "sha256": "58b6e026042bb83f8fa5059743e9c73f26f97241c80d8cc61476463c458b14cc"
     },
     "ataraxia/inline/token_obtainment.py": {
-      "git_blob": "b5ba0fb43db464774c5994368c97333e03d65f42",
+      "git_blob": "2aa33e6ac7d57373b90abb7b00046b954256d01e",
       "mode": "100644",
-      "sha256": "d165fa538af7c1e5ecf57b2136e49a3ba80fd7714a1195c00da7f1c9198e215d"
+      "sha256": "e7b1728d21423fb1a148108f93d2e6ef1b3a618f4c6d16a11c5bdd7658460c0d"
     },
     "ataraxia/inline/types.py": {
       "git_blob": "a4f8f4ab40870d22c44387986028aa001a6d5695",
@@ -7396,9 +7396,9 @@
       "sha256": "71b164ab86ac43c1ff710e97a6119c4ba3dfa5d052601ea0e1e1d9eb0201b7d2"
     },
     "ataraxia/utils/output.py": {
-      "git_blob": "442c34fd689d34e215f37a57a6b8b9efae591a89",
+      "git_blob": "06f5a9c6f835401bac4b0c6688c2ccd73889375c",
       "mode": "100644",
-      "sha256": "72143dcd956efa4cd1f5c3f27133979ff860f35174051a28d88b9b8262e4b74e"
+      "sha256": "0c4bbc88903dc0294e60f00a12aedd943bc6e0073928e634ca42b62017a2d2d1"
     },
     "ataraxia/utils/placeholders.py": {
       "git_blob": "32073b35415f6e5f53af4d7c6b9cce6788f77df9",
@@ -7461,9 +7461,9 @@
       "sha256": "f1e41c457e8b4512bf461949325bfb37aea88cd92f3f153a8157f4339953efc0"
     },
     "tests/test_executor_output.py": {
-      "git_blob": "3b1991cdabedb8d0388c594a897ba16d5037e5cd",
+      "git_blob": "e4cf815609c03c4205a9ae7d78d180a341117b84",
       "mode": "100644",
-      "sha256": "1458310264b66c8d6d2b606e03ca47376b9fba42afbef99c0419ea1071463abf"
+      "sha256": "2257d86592059d0454593ceb0881dee309ee2a5aa827edad0444a716c7097c98"
     },
     "tests/test_help_screens.py": {
       "git_blob": "666e9d6719c8513c6c90a99a5fb22e377d758435",
@@ -7476,14 +7476,14 @@
       "sha256": "0428b418dc139a77a7ec962fdb6d9ea3e287a56373ba9485f5cb20b56489883e"
     },
     "tests/test_inline_manager.py": {
-      "git_blob": "0f5ac3f6aefc91fb3f0332ae81c675baa3668489",
+      "git_blob": "44ef5e3e61cb02121fc2b17bcae55c561587ae55",
       "mode": "100644",
-      "sha256": "be329f9bd3337a15f0a08288de4b54d5957a3b73f072d5d0c1cbbc35d47f569e"
+      "sha256": "b3eaa90e355aaf4590f06e54a6c69af90ba537868edd126c63a68674e47c7cef"
     },
     "tests/test_inline_screens.py": {
-      "git_blob": "9d22a55b26e68223b9415dd84966033889e77be0",
+      "git_blob": "b785457d72fb028cef2118dc877f36a2e9a1a7b2",
       "mode": "100644",
-      "sha256": "34814c1c38ae407e58ae793c74dcc210c7a70e0c3fad74e28428eb8f07e755fb"
+      "sha256": "2593bf30c14faacc0d5cb877c6e3e5f877c690709e145ac44daae7da0a5e081e"
     },
     "tests/test_inline_stuff.py": {
       "git_blob": "046efc9dfa17a86d2d2b21bf8136b18366488b50",
@@ -7844,17 +7844,17 @@
     },
     "ataraxia/inline/list.py": {
       "List": {
-        "ast_sha256": "ebf869a0741f2a82534abe30cddcda0809f77d14bc26b6d230ad43fadad116ea",
+        "ast_sha256": "4620d9e99f06c134efd35396f948116cbdfeb2e3109703d16341e5498e80c71d",
         "bases": [
           "InlineUnit"
         ],
-        "line": 58,
+        "line": 60,
         "methods": {
           "list": {
-            "ast_sha256": "03e03d0c2c90b04c2369640dfbfe98f886edca3500c421a0e45408b52a279e72",
+            "ast_sha256": "9e1122c8f35fb923978073e9f278b41c41ab648d5043d4f81d8973ec535f26cd",
             "decorators": [],
-            "documentation": "Send inline list to chat: a form with one of `strings` per page\n:param message: Where to send list. Can be either `Message` or `int`\n:param strings: List of strings, which should become inline list\n:param force_me: Either this list buttons must be pressed only by owner scope or no\n:param always_allow: Users, that are allowed to press buttons in addition to previous rules\n:param ttl: Time, when the list is going to be unloaded. Unload means, that the list\n            will become unusable. Pay attention, that ttl can't\n            be bigger, than default one (1 day) and must be either `int` or `False`\n:param on_unload: Callback, called when list is unloaded and/or closed. You can clean up trash\n                  or perform another needed action\n:param manual_security: By default, ataraxia will try to inherit inline buttons security from the caller (command)\n                        If you want to avoid this, pass `manual_security=True`\n:param disable_security: By default, ataraxia will try to inherit inline buttons security from the caller (command)\n                         If you want to disable all security checks on this list in particular, pass `disable_security=True`\n:param silent: Send the list without a notification\n:param custom_buttons: Custom buttons to add above native ones\n:param top_msg_id: Forum topic to send the list to. Only needed, if `message` is\n                   an `int`, since chat id alone carries no topic information.\n                   Guessed from `message` automatically otherwise\n:param markdown: Read `strings` as Markdown sources rendered by Telegram as\n                 rich messages (headings, tables, nested lists, code blocks)\n                 instead of the default HTML\n:param quiet: Don't answer `message` with an error, if the list can't be sent,\n              only return `False`\n:return: If list is sent, returns :obj:`InlineMessage`, otherwise returns `False`",
-            "line": 59,
+            "documentation": "Send inline list to chat: a form with one of `strings` per page\n:param message: Where to send list. Can be either `Message` or `int`\n:param strings: List of strings, which should become inline list\n:param force_me: Either this list buttons must be pressed only by owner scope or no\n:param always_allow: Users, that are allowed to press buttons in addition to previous rules\n:param ttl: Time, when the list is going to be unloaded. Unload means, that the list\n            will become unusable. Pay attention, that ttl can't\n            be bigger, than default one (1 day) and must be either `int` or `False`\n:param on_unload: Callback, called when list is unloaded and/or closed. You can clean up trash\n                  or perform another needed action\n:param manual_security: By default, ataraxia will try to inherit inline buttons security from the caller (command)\n                        If you want to avoid this, pass `manual_security=True`\n:param disable_security: By default, ataraxia will try to inherit inline buttons security from the caller (command)\n                         If you want to disable all security checks on this list in particular, pass `disable_security=True`\n:param silent: Send the list without a notification\n:param custom_buttons: Custom buttons to add above native ones\n:param top_msg_id: Forum topic to send the list to. Only needed, if `message` is\n                   an `int`, since chat id alone carries no topic information.\n                   Guessed from `message` automatically otherwise\n:param markdown: Read `strings` as Markdown sources rendered by Telegram as\n                 rich messages (headings, tables, nested lists, code blocks)\n                 instead of the default HTML\n:param rich_html: Read `strings` as rich HTML sources (see `form`). A rich\n                  message holds 32768 characters, a plain one 4096\n:param quiet: Don't answer `message` with an error, if the list can't be sent,\n              only return `False`\n:return: If list is sent, returns :obj:`InlineMessage`, otherwise returns `False`",
+            "line": 61,
             "signature": {
               "async": true,
               "parameters": [
@@ -7953,6 +7953,13 @@
                   "annotation": "bool",
                   "default": "False",
                   "kind": "keyword_only",
+                  "name": "rich_html",
+                  "required": false
+                },
+                {
+                  "annotation": "bool",
+                  "default": "False",
+                  "kind": "keyword_only",
                   "name": "quiet",
                   "required": false
                 }
@@ -7965,15 +7972,15 @@
         "source": "ataraxia/inline/list.py"
       },
       "Pages": {
-        "ast_sha256": "e41cda42e893202eca8dfc47ea43b3c95499ac9d47a2ab17a0d46089a0dda086",
+        "ast_sha256": "354cdd6dec0c48f0fc9e1139391c06bc2c04b9d0abc39c937f184e09f2651940",
         "bases": [],
         "line": 18,
         "methods": {
           "content": {
-            "ast_sha256": "2524897eb5dbcc8de87ee57837a63e13ecad70ce1a3865558ff88133be24b231",
+            "ast_sha256": "b0ff492aeb74a8e0a8bc3786a2166b42c117dea5be9db736edfbddf2b279887d",
             "decorators": [],
             "documentation": null,
-            "line": 30,
+            "line": 32,
             "signature": {
               "async": false,
               "parameters": [
@@ -8000,7 +8007,7 @@
             "ast_sha256": "772bf0436243321a66fab0e51f3b57691337f310a69a3267383173c5a6c70b40",
             "decorators": [],
             "documentation": null,
-            "line": 33,
+            "line": 35,
             "signature": {
               "async": false,
               "parameters": [
@@ -8027,7 +8034,7 @@
             "ast_sha256": "d578d2c541b926a62a22088d0d79c1d0929d53ef07e855cd28a0abfb4239b93c",
             "decorators": [],
             "documentation": null,
-            "line": 51,
+            "line": 53,
             "signature": {
               "async": true,
               "parameters": [
@@ -8065,13 +8072,13 @@
       "Screen": {
         "ast_sha256": "21167f4f118548a85111e989da4a37f20d9031c9d1b538ddaf4d165f57645d20",
         "bases": [],
-        "line": 341,
+        "line": 343,
         "methods": {
           "add": {
             "ast_sha256": "040d852dd37877a2119fe79876fde38cc7f92092e1fb16320c414dff206b346d",
             "decorators": [],
             "documentation": null,
-            "line": 604,
+            "line": 606,
             "signature": {
               "async": false,
               "parameters": [
@@ -8096,7 +8103,7 @@
             "ast_sha256": "4319792d3b4a433c64e636d0897bb20d7146172edfe8ee9edd3f6b2d51d30840",
             "decorators": [],
             "documentation": null,
-            "line": 547,
+            "line": 549,
             "signature": {
               "async": false,
               "parameters": [
@@ -8135,7 +8142,7 @@
             "ast_sha256": "b0f75b41a44f9954f768c89038f29310619a55275b57750e631ab4adbb716ba2",
             "decorators": [],
             "documentation": null,
-            "line": 440,
+            "line": 442,
             "signature": {
               "async": false,
               "parameters": [
@@ -8176,7 +8183,7 @@
             "ast_sha256": "6045e23f2d08bcb97f4f7a0701f9824e841655b68f7d2e1774205a9d6abeea5d",
             "decorators": [],
             "documentation": null,
-            "line": 503,
+            "line": 505,
             "signature": {
               "async": false,
               "parameters": [
@@ -8241,7 +8248,7 @@
             "ast_sha256": "752a96956479e39266b88b232eec8ae3da8b4c0fa3c3fbf02b15666d5423b7b3",
             "decorators": [],
             "documentation": null,
-            "line": 554,
+            "line": 556,
             "signature": {
               "async": false,
               "parameters": [
@@ -8261,7 +8268,7 @@
             "ast_sha256": "fa3468b41694053dcb550e7963a76f832e6f8a3f0fe175ac18bce87f0a401037",
             "decorators": [],
             "documentation": null,
-            "line": 431,
+            "line": 433,
             "signature": {
               "async": false,
               "parameters": [
@@ -8302,7 +8309,7 @@
             "ast_sha256": "2d4bc823e716b4cac1db16ea51b813a32b9f2fe16017d84fb0083e559c704aa9",
             "decorators": [],
             "documentation": null,
-            "line": 540,
+            "line": 542,
             "signature": {
               "async": false,
               "parameters": [
@@ -8345,7 +8352,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 461,
+            "line": 463,
             "signature": {
               "async": false,
               "parameters": [
@@ -8379,7 +8386,7 @@
             "ast_sha256": "7e927bbad214554b0022904aed6d8ae8d2650b387345dbf7c8c4f8f81d14377c",
             "decorators": [],
             "documentation": null,
-            "line": 379,
+            "line": 381,
             "signature": {
               "async": false,
               "parameters": [
@@ -8406,7 +8413,7 @@
             "ast_sha256": "072feaddaae58c905a7a0376416b81930adbe13973db9ba7e0c4cf21cd6d2832",
             "decorators": [],
             "documentation": null,
-            "line": 557,
+            "line": 559,
             "signature": {
               "async": false,
               "parameters": [
@@ -8445,7 +8452,7 @@
             "ast_sha256": "ca9ff265ed60931a6fa5aa1a7dfb3b657453f62303c736453d7031a86936ddd9",
             "decorators": [],
             "documentation": null,
-            "line": 620,
+            "line": 622,
             "signature": {
               "async": false,
               "parameters": [
@@ -8465,7 +8472,7 @@
             "ast_sha256": "5f0fd5ca45a77152a6e822d3820223014e8ff59acc8a44398ba664c6203a1af1",
             "decorators": [],
             "documentation": null,
-            "line": 369,
+            "line": 371,
             "signature": {
               "async": false,
               "parameters": [
@@ -8494,7 +8501,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 482,
+            "line": 484,
             "signature": {
               "async": false,
               "parameters": [
@@ -8514,7 +8521,7 @@
             "ast_sha256": "04a4c181b7c307be1d87c2accf7e3ce6bc615fd999bff304701b84760298e5ae",
             "decorators": [],
             "documentation": "Button asking for a value, `handler(call, value, *args, **kwargs)`",
-            "line": 521,
+            "line": 523,
             "signature": {
               "async": false,
               "parameters": [
@@ -8581,7 +8588,7 @@
             "ast_sha256": "0a7c113d8ebe1ac2f9b494304dbdcd0faf7449bd63e29bd88c38cc0ccddaccfc",
             "decorators": [],
             "documentation": null,
-            "line": 485,
+            "line": 487,
             "signature": {
               "async": false,
               "parameters": [
@@ -8622,7 +8629,7 @@
             "ast_sha256": "09d03f4a38c1fbce375a24c57b5840d2a51c729a5efc94cc55a2a04f36ff0440",
             "decorators": [],
             "documentation": null,
-            "line": 608,
+            "line": 610,
             "signature": {
               "async": false,
               "parameters": [
@@ -8649,7 +8656,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 544,
+            "line": 546,
             "signature": {
               "async": false,
               "parameters": [
@@ -8671,7 +8678,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 599,
+            "line": 601,
             "signature": {
               "async": false,
               "parameters": [
@@ -8705,7 +8712,7 @@
             "ast_sha256": "8195e8a1bd49aeada5ec9d2b1e6855fa80e1db0770484e8486eccf253b4b4b47",
             "decorators": [],
             "documentation": "‹ 1 / N ›, `callback(call, *args, page=..., **kwargs)`",
-            "line": 567,
+            "line": 569,
             "signature": {
               "async": false,
               "parameters": [
@@ -8758,7 +8765,7 @@
             "ast_sha256": "6cb1ac370e672a9b1c8e8439ba94b628d1a079d0b87dce2e9fd21837d7c4de1c",
             "decorators": [],
             "documentation": null,
-            "line": 623,
+            "line": 625,
             "signature": {
               "async": false,
               "parameters": [
@@ -8780,7 +8787,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 478,
+            "line": 480,
             "signature": {
               "async": false,
               "parameters": [
@@ -8809,7 +8816,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 453,
+            "line": 455,
             "signature": {
               "async": false,
               "parameters": [
@@ -8836,7 +8843,7 @@
               "property"
             ],
             "documentation": null,
-            "line": 617,
+            "line": 619,
             "signature": {
               "async": false,
               "parameters": [
@@ -8856,7 +8863,7 @@
             "ast_sha256": "e6fd78bb39f70fa808e82dd953633afef4f7875aa2d0840d8c600cf720a02713",
             "decorators": [],
             "documentation": null,
-            "line": 365,
+            "line": 367,
             "signature": {
               "async": false,
               "parameters": [
@@ -8892,7 +8899,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 465,
+            "line": 467,
             "signature": {
               "async": false,
               "parameters": [
@@ -8919,7 +8926,7 @@
             "ast_sha256": "c11a1efe9abc20657eca53b8a764dc3a09f3ab17b0d89a5a52629826b4632893",
             "decorators": [],
             "documentation": "In-text callback button\n:param extra: Anything a form button accepts (`force_me`, `always_allow`, ...)",
-            "line": 403,
+            "line": 405,
             "signature": {
               "async": false,
               "parameters": [
@@ -8984,7 +8991,7 @@
             "ast_sha256": "d0760a5e5e7d9a58bad6dcbef43894e76dd6bd688757f284a54b63627635f1bb",
             "decorators": [],
             "documentation": null,
-            "line": 612,
+            "line": 614,
             "signature": {
               "async": false,
               "parameters": [
@@ -9015,13 +9022,13 @@
         "bases": [
           "InlineUnit"
         ],
-        "line": 627,
+        "line": 629,
         "methods": {
           "screen": {
             "ast_sha256": "6d5f3dfae2e51e934980bee00210520ec8878a2bb18787749e6c055d00fadb18",
             "decorators": [],
             "documentation": "Empty screen, aware of the owner's Premium for custom emoji",
-            "line": 628,
+            "line": 630,
             "signature": {
               "async": false,
               "parameters": [
@@ -9041,7 +9048,7 @@
             "ast_sha256": "577d1fae70ad78532ce2668ec50cd14abc8100d6df650d3a2f8cd47034ec4d76",
             "decorators": [],
             "documentation": "Edit the unit of `call` to `screen` and answer with its toast",
-            "line": 636,
+            "line": 638,
             "signature": {
               "async": true,
               "parameters": [
@@ -9079,13 +9086,13 @@
         "bases": [
           "HTMLParser"
         ],
-        "line": 113,
+        "line": 115,
         "methods": {
           "emit": {
             "ast_sha256": "b3d768f0ec7f93592a5fcc363d022c320c484365f9c636e3aa7ab884c36fc6e2",
             "decorators": [],
             "documentation": null,
-            "line": 145,
+            "line": 147,
             "signature": {
               "async": false,
               "parameters": [
@@ -9112,7 +9119,7 @@
             "ast_sha256": "6ed5461fdeb8793904d592d5071fa70205a6e8b86cd337d39f7fff548c296e21",
             "decorators": [],
             "documentation": null,
-            "line": 272,
+            "line": 274,
             "signature": {
               "async": false,
               "parameters": [
@@ -9132,7 +9139,7 @@
             "ast_sha256": "008ccd94de8a573a123ee1bf2886e734f06f6c6f617f4d0ef0bbad5c33bf65d3",
             "decorators": [],
             "documentation": null,
-            "line": 163,
+            "line": 165,
             "signature": {
               "async": false,
               "parameters": [
@@ -9152,7 +9159,7 @@
             "ast_sha256": "6fef53ef2188c98f787297112ecc88d14f8326f6acbffde51d834fdd8271faf0",
             "decorators": [],
             "documentation": null,
-            "line": 269,
+            "line": 271,
             "signature": {
               "async": false,
               "parameters": [
@@ -9179,7 +9186,7 @@
             "ast_sha256": "9e24bed9f3fc400351900b586782a2d8ce7a240d139e7fe11898d1d0f20adb2c",
             "decorators": [],
             "documentation": null,
-            "line": 224,
+            "line": 226,
             "signature": {
               "async": false,
               "parameters": [
@@ -9206,7 +9213,7 @@
             "ast_sha256": "e2b3d77ff5624a24792db0d03dbcce8b91240cde15ae311a30fbaad68f4f49ac",
             "decorators": [],
             "documentation": null,
-            "line": 218,
+            "line": 220,
             "signature": {
               "async": false,
               "parameters": [
@@ -9240,7 +9247,7 @@
             "ast_sha256": "0cfaa0b3751253a5d5642a2afbbb6fb513887f089e43670f686e14f7f025068d",
             "decorators": [],
             "documentation": null,
-            "line": 167,
+            "line": 169,
             "signature": {
               "async": false,
               "parameters": [
@@ -9274,7 +9281,7 @@
             "ast_sha256": "4d31130d5a45cc5136c1575249311798338ee703b41adc557efb790d267af75e",
             "decorators": [],
             "documentation": null,
-            "line": 151,
+            "line": 153,
             "signature": {
               "async": false,
               "parameters": [
@@ -9294,7 +9301,7 @@
             "ast_sha256": "2bc8c6f1153839ce1aadb4e82e49d00ff0a856e26434585690eed1e9ac928ac0",
             "decorators": [],
             "documentation": null,
-            "line": 305,
+            "line": 307,
             "signature": {
               "async": false,
               "parameters": [
@@ -9314,7 +9321,7 @@
             "ast_sha256": "81be40119a93332f247bb5dda5cc3de46dc047fafa37f1be0df30b060b8db519",
             "decorators": [],
             "documentation": null,
-            "line": 155,
+            "line": 157,
             "signature": {
               "async": false,
               "parameters": [
@@ -10878,13 +10885,13 @@
       "Screen": {
         "ast_sha256": "21167f4f118548a85111e989da4a37f20d9031c9d1b538ddaf4d165f57645d20",
         "bases": [],
-        "line": 341,
+        "line": 343,
         "methods": {
           "add": {
             "ast_sha256": "040d852dd37877a2119fe79876fde38cc7f92092e1fb16320c414dff206b346d",
             "decorators": [],
             "documentation": null,
-            "line": 604,
+            "line": 606,
             "signature": {
               "async": false,
               "parameters": [
@@ -10909,7 +10916,7 @@
             "ast_sha256": "4319792d3b4a433c64e636d0897bb20d7146172edfe8ee9edd3f6b2d51d30840",
             "decorators": [],
             "documentation": null,
-            "line": 547,
+            "line": 549,
             "signature": {
               "async": false,
               "parameters": [
@@ -10948,7 +10955,7 @@
             "ast_sha256": "b0f75b41a44f9954f768c89038f29310619a55275b57750e631ab4adbb716ba2",
             "decorators": [],
             "documentation": null,
-            "line": 440,
+            "line": 442,
             "signature": {
               "async": false,
               "parameters": [
@@ -10989,7 +10996,7 @@
             "ast_sha256": "6045e23f2d08bcb97f4f7a0701f9824e841655b68f7d2e1774205a9d6abeea5d",
             "decorators": [],
             "documentation": null,
-            "line": 503,
+            "line": 505,
             "signature": {
               "async": false,
               "parameters": [
@@ -11054,7 +11061,7 @@
             "ast_sha256": "752a96956479e39266b88b232eec8ae3da8b4c0fa3c3fbf02b15666d5423b7b3",
             "decorators": [],
             "documentation": null,
-            "line": 554,
+            "line": 556,
             "signature": {
               "async": false,
               "parameters": [
@@ -11074,7 +11081,7 @@
             "ast_sha256": "fa3468b41694053dcb550e7963a76f832e6f8a3f0fe175ac18bce87f0a401037",
             "decorators": [],
             "documentation": null,
-            "line": 431,
+            "line": 433,
             "signature": {
               "async": false,
               "parameters": [
@@ -11115,7 +11122,7 @@
             "ast_sha256": "2d4bc823e716b4cac1db16ea51b813a32b9f2fe16017d84fb0083e559c704aa9",
             "decorators": [],
             "documentation": null,
-            "line": 540,
+            "line": 542,
             "signature": {
               "async": false,
               "parameters": [
@@ -11158,7 +11165,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 461,
+            "line": 463,
             "signature": {
               "async": false,
               "parameters": [
@@ -11192,7 +11199,7 @@
             "ast_sha256": "7e927bbad214554b0022904aed6d8ae8d2650b387345dbf7c8c4f8f81d14377c",
             "decorators": [],
             "documentation": null,
-            "line": 379,
+            "line": 381,
             "signature": {
               "async": false,
               "parameters": [
@@ -11219,7 +11226,7 @@
             "ast_sha256": "072feaddaae58c905a7a0376416b81930adbe13973db9ba7e0c4cf21cd6d2832",
             "decorators": [],
             "documentation": null,
-            "line": 557,
+            "line": 559,
             "signature": {
               "async": false,
               "parameters": [
@@ -11258,7 +11265,7 @@
             "ast_sha256": "ca9ff265ed60931a6fa5aa1a7dfb3b657453f62303c736453d7031a86936ddd9",
             "decorators": [],
             "documentation": null,
-            "line": 620,
+            "line": 622,
             "signature": {
               "async": false,
               "parameters": [
@@ -11278,7 +11285,7 @@
             "ast_sha256": "5f0fd5ca45a77152a6e822d3820223014e8ff59acc8a44398ba664c6203a1af1",
             "decorators": [],
             "documentation": null,
-            "line": 369,
+            "line": 371,
             "signature": {
               "async": false,
               "parameters": [
@@ -11307,7 +11314,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 482,
+            "line": 484,
             "signature": {
               "async": false,
               "parameters": [
@@ -11327,7 +11334,7 @@
             "ast_sha256": "04a4c181b7c307be1d87c2accf7e3ce6bc615fd999bff304701b84760298e5ae",
             "decorators": [],
             "documentation": "Button asking for a value, `handler(call, value, *args, **kwargs)`",
-            "line": 521,
+            "line": 523,
             "signature": {
               "async": false,
               "parameters": [
@@ -11394,7 +11401,7 @@
             "ast_sha256": "0a7c113d8ebe1ac2f9b494304dbdcd0faf7449bd63e29bd88c38cc0ccddaccfc",
             "decorators": [],
             "documentation": null,
-            "line": 485,
+            "line": 487,
             "signature": {
               "async": false,
               "parameters": [
@@ -11435,7 +11442,7 @@
             "ast_sha256": "09d03f4a38c1fbce375a24c57b5840d2a51c729a5efc94cc55a2a04f36ff0440",
             "decorators": [],
             "documentation": null,
-            "line": 608,
+            "line": 610,
             "signature": {
               "async": false,
               "parameters": [
@@ -11462,7 +11469,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 544,
+            "line": 546,
             "signature": {
               "async": false,
               "parameters": [
@@ -11484,7 +11491,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 599,
+            "line": 601,
             "signature": {
               "async": false,
               "parameters": [
@@ -11518,7 +11525,7 @@
             "ast_sha256": "8195e8a1bd49aeada5ec9d2b1e6855fa80e1db0770484e8486eccf253b4b4b47",
             "decorators": [],
             "documentation": "‹ 1 / N ›, `callback(call, *args, page=..., **kwargs)`",
-            "line": 567,
+            "line": 569,
             "signature": {
               "async": false,
               "parameters": [
@@ -11571,7 +11578,7 @@
             "ast_sha256": "6cb1ac370e672a9b1c8e8439ba94b628d1a079d0b87dce2e9fd21837d7c4de1c",
             "decorators": [],
             "documentation": null,
-            "line": 623,
+            "line": 625,
             "signature": {
               "async": false,
               "parameters": [
@@ -11593,7 +11600,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 478,
+            "line": 480,
             "signature": {
               "async": false,
               "parameters": [
@@ -11622,7 +11629,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 453,
+            "line": 455,
             "signature": {
               "async": false,
               "parameters": [
@@ -11649,7 +11656,7 @@
               "property"
             ],
             "documentation": null,
-            "line": 617,
+            "line": 619,
             "signature": {
               "async": false,
               "parameters": [
@@ -11669,7 +11676,7 @@
             "ast_sha256": "e6fd78bb39f70fa808e82dd953633afef4f7875aa2d0840d8c600cf720a02713",
             "decorators": [],
             "documentation": null,
-            "line": 365,
+            "line": 367,
             "signature": {
               "async": false,
               "parameters": [
@@ -11705,7 +11712,7 @@
               "staticmethod"
             ],
             "documentation": null,
-            "line": 465,
+            "line": 467,
             "signature": {
               "async": false,
               "parameters": [
@@ -11732,7 +11739,7 @@
             "ast_sha256": "c11a1efe9abc20657eca53b8a764dc3a09f3ab17b0d89a5a52629826b4632893",
             "decorators": [],
             "documentation": "In-text callback button\n:param extra: Anything a form button accepts (`force_me`, `always_allow`, ...)",
-            "line": 403,
+            "line": 405,
             "signature": {
               "async": false,
               "parameters": [
@@ -11797,7 +11804,7 @@
             "ast_sha256": "d0760a5e5e7d9a58bad6dcbef43894e76dd6bd688757f284a54b63627635f1bb",
             "decorators": [],
             "documentation": null,
-            "line": 612,
+            "line": 614,
             "signature": {
               "async": false,
               "parameters": [
@@ -13299,7 +13306,7 @@
   "upstream": {
     "branch": "main",
     "repository": "https://git.break.wtf/xenside/ataraxia.git",
-    "revision": "122c2692391b1bfc40456270b7ff998c2ee10af8"
+    "revision": "49cfc85d92269a391c5cb988d8ad6bd908201ab2"
   },
   "validators": {
     "Boolean": {

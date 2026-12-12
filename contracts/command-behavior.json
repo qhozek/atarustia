@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "reviewed_revision": "122c2692391b1bfc40456270b7ff998c2ee10af8",
+  "reviewed_revision": "49cfc85d92269a391c5cb988d8ad6bd908201ab2",
   "basis": "Human-reviewed requirements from pinned source handlers and help; source AST fingerprints detect changes, not a proof of implementation",
   "commands": {
     "addacc": {"syntax": "[user ID|username] [force_insecure], or reply", "scenarios": ["resolve a non-bot target", "confirm another user's login unless explicitly forced", "phone/code/2FA inline input", "invalid/expired code, FloodWait, ten-minute expiry"], "effects": ["independent temporary client", "save authorized session and restart", "clean cancelled/replaced attempts"]},

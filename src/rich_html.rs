@@ -15,23 +15,60 @@ pub const ROW_LIMIT: usize = 8;
 pub const KEYBOARD_LIMIT: usize = 100;
 static BLOCKS: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-    r"\n*(</?(?i-u:details|summary|table|tr|th|td|blockquote|tg-button-row|img|h[1-6]|hr|pre|ul|ol|li)\b[^>]*>)\n*").unwrap()
+    r"(</?(?i-u:details|summary|table|tr|th|td|blockquote|tg-button-row|img|h[1-6]|hr|pre|ul|ol|li)\b[^>]*>)").unwrap()
 });
 static PRE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?i-u:<pre)\b[^>]*>(?s:.*?)(?i-u:</pre>)").unwrap());
 static TAGS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"<[^>]+>").unwrap());
 
+fn compact_blocks(source: &str) -> String {
+    // Consume each run once, even when it is not followed by a block.
+    let mut compact = String::with_capacity(source.len());
+    let mut offset = 0;
+    for tag in BLOCKS.find_iter(source) {
+        let gap = source[offset..tag.start()].trim_end_matches('\n');
+        compact.push_str(if offset == 0 {
+            gap
+        } else {
+            gap.trim_start_matches('\n')
+        });
+        compact.push_str(tag.as_str());
+        offset = tag.end();
+    }
+    let tail = &source[offset..];
+    compact.push_str(if offset == 0 {
+        tail
+    } else {
+        tail.trim_start_matches('\n')
+    });
+    compact
+}
+
 pub fn to_rich(source: &str) -> String {
-    let source = BLOCKS.replace_all(source.trim_matches('\n'), "$1");
+    let compact = compact_blocks(source.trim_matches('\n'));
+    let source = compact.as_str();
     let mut out = String::new();
     let mut offset = 0;
-    for found in PRE.find_iter(&source) {
+    for found in PRE.find_iter(source) {
         out.push_str(&source[offset..found.start()].replace('\n', "<br>"));
         out.push_str(found.as_str());
         offset = found.end();
     }
     out.push_str(&source[offset..].replace('\n', "<br>"));
     out
+}
+
+#[test]
+fn long_blank_runs() {
+    let run = "\n".repeat(32_768);
+    assert_eq!(
+        to_rich(&format!("a{run}b")),
+        format!("a{}b", "<br>".repeat(32_768))
+    );
+    assert_eq!(
+        to_rich(&format!("a{run}<pre>x{run}y</pre>{run}z")),
+        format!("a<pre>x{run}y</pre>z")
+    );
 }
 
 #[derive(Clone)]
@@ -368,7 +405,7 @@ pub fn to_plain(source: &str, taps: &BTreeMap<String, FallbackKey>) -> Fallback 
     };
     let tokenizer = Tokenizer::new(sink, Default::default());
     let buffer = BufferQueue::default();
-    buffer.push_back(StrTendril::from(BLOCKS.replace_all(source, "$1").as_ref()));
+    buffer.push_back(StrTendril::from(compact_blocks(source).as_str()));
     let _ = tokenizer.feed(&buffer);
     tokenizer.end();
     let mut plain = tokenizer.sink.plain.into_inner();

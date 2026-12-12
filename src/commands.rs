@@ -396,7 +396,27 @@ impl Context {
                     }
                 }
             } else {
-                self.execute(&message, &name, &args).await
+                let started = std::time::Instant::now();
+                let result = self.execute(&message, &name, &args).await;
+                if grep.is_none()
+                    && matches!(name.as_str(), "e" | "ec" | "ecpp" | "enode" | "terminal")
+                    && let Ok(Some(body)) = result
+                {
+                    let redact = |value| {
+                        self.logs
+                            .redact(crate::output::censor(value, &self.secrets))
+                    };
+                    return crate::executor_output::deliver(
+                        self,
+                        &message,
+                        &name,
+                        &redact(args),
+                        redact(body),
+                        started.elapsed(),
+                    )
+                    .await;
+                }
+                result
             };
         match result {
             Ok(Some(text)) => {
