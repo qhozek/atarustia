@@ -225,17 +225,16 @@ pub async fn ping(ctx: &Context, message: &Message) -> Result<()> {
         } else {
             source.clone()
         };
-        let request = crate::bot_edits::rich(
+        if crate::rich_media::card(
+            &ctx.client,
             crate::telegram::peer(&shown).await?,
-            shown.id(),
-            &crate::bot_edits::RichText::Html { source: html },
+            Some(shown.id()),
             None,
-        )?;
-        match ctx.client.invoke(&request).await {
-            Ok(_) => return Ok(()),
-            Err(grammers_client::InvocationError::Rpc(e))
-                if e.name == "PREMIUM_ACCOUNT_REQUIRED" => {}
-            Err(e) => return Err(e.into()),
+            html,
+        )
+        .await?
+        {
+            return Ok(());
         }
     }
     let body = crate::update_ui::user_body(

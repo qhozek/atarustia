@@ -1610,20 +1610,24 @@ pub(crate) async fn edit_unit(
         .await
         .clone()
         .context("inline bot unavailable")?;
-    if let Err(error) = bot
-        .bot
-        .edit_inline_message(&id, body, None, rich.as_deref())
-        .await
-    {
-        if rich.is_none() || !crate::rich_html::rejected_api(&error) {
-            return Err(error.into());
+    let (mut body, mut rich) = (body, rich);
+    loop {
+        match bot
+            .bot
+            .edit_inline_message(&id, body, None, rich.as_deref())
+            .await
+        {
+            Ok(_) => break,
+            Err(error) if rich.is_some() && crate::rich_html::rejected_api(&error) => {
+                let mut forms = ctx.forms.lock().unwrap();
+                if !forms.retry_screen(unit) {
+                    return Err(error.into());
+                }
+                body = forms.render(unit, 0)?;
+                rich = forms.rich_source(unit);
+            }
+            Err(error) => return Err(error.into()),
         }
-        let body = {
-            let mut forms = ctx.forms.lock().unwrap();
-            forms.plain_fallback(unit);
-            forms.render(unit, 0)?
-        };
-        bot.bot.edit_inline_message(&id, body, None, None).await?;
     }
     edit.commit();
     Ok(())

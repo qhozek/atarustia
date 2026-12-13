@@ -1,7 +1,7 @@
 use crate::{commands::Context, security, telegram::Connection};
 use anyhow::{Context as _, Result};
 use grammers_client::{
-    message::{Button, InputMessage, ReplyMarkup},
+    message::{InputMessage, ReplyMarkup},
     update::{Article, Update},
 };
 use std::{sync::Arc, time::Duration};
@@ -154,9 +154,9 @@ impl BotHandle {
                     Ok(()) => break,
                     Err(ref e)
                         if crate::rich_html::rejected(e)
-                            && context.forms.lock().unwrap().plain_fallback(&id) =>
+                            && context.forms.lock().unwrap().retry_screen(&id) =>
                     {
-                        tracing::warn!(error=%crate::output::censor(e.to_string(), &context.secrets), "Telegram rejected rich form; retrying structured plain fallback");
+                        tracing::warn!(error=%crate::output::censor(e.to_string(), &context.secrets), "Telegram rejected rich form; retrying delivery");
                         continue;
                     }
                     Err(e) => return Err(e),
@@ -188,21 +188,43 @@ impl BotHandle {
     }
 }
 
-async fn screen(context: &Context, user: i64, page: usize) -> Result<InputMessage> {
-    let help = crate::help::build(
-        context,
-        user,
-        None,
-        &crate::help::State {
-            page,
-            ..Default::default()
-        },
-    )
-    .await?;
-    let mut forms = context.forms.lock().unwrap();
-    let (id, _) = forms.create(help, user, vec![context.owner])?;
-    let input = forms.render(&id, 0)?;
-    Ok(input)
+async fn edit_menu(
+    context: &Context,
+    q: &grammers_client::update::CallbackQuery,
+    screen: crate::forms::Screen,
+) -> Result<()> {
+    let bot = context
+        .bot
+        .read()
+        .await
+        .clone()
+        .context("inline bot disconnected")?;
+    let (unit, mut body) = context.forms.lock().unwrap().create(
+        screen,
+        q.sender_id().bare_id_unchecked(),
+        vec![context.owner],
+    )?;
+    loop {
+        let rich = context.forms.lock().unwrap().rich_source(&unit);
+        let result = if rich.is_some() {
+            bot.bot.edit_callback_rich(q, body, rich).await
+        } else {
+            bot.bot.edit_callback(q, body).await
+        };
+        match result {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if crate::rich_html::rejected_api(&error)
+                    && context.forms.lock().unwrap().retry_screen(&unit) =>
+            {
+                body = context.forms.lock().unwrap().render(&unit, 0)?;
+            }
+            Err(error) => {
+                context.forms.lock().unwrap().remove(&unit);
+                return Err(error.into());
+            }
+        }
+    }
 }
 pub async fn run(
     connection: Connection,
@@ -362,8 +384,11 @@ async fn handle_delivery(context: &Context, update: &Update) -> Result<bool> {
                         .await
                         .clone()
                         .context("inline bot unavailable")?;
-                    if let Err(error) =
-                        crate::rich_media::prepare(&bot.bot.client, &mut message.rich_message).await
+                    if let Err(error) = crate::rich_media::prepare_screen(
+                        &bot.bot.client,
+                        &mut message.rich_message,
+                    )
+                    .await
                     {
                         context.forms.lock().unwrap().record_delivery_error(
                             unit,
@@ -400,9 +425,9 @@ async fn handle_delivery(context: &Context, update: &Update) -> Result<bool> {
                     let error = anyhow::Error::from(error);
                     if authorized
                         && crate::rich_html::rejected(&error)
-                        && context.forms.lock().unwrap().plain_fallback(unit)
+                        && context.forms.lock().unwrap().retry_screen(unit)
                     {
-                        tracing::warn!(error=%crate::output::censor(error.to_string(), &context.secrets),"Telegram rejected rich inline answer; retrying structured plain fallback");
+                        tracing::warn!(error=%crate::output::censor(error.to_string(), &context.secrets),"Telegram rejected rich inline answer; retrying delivery");
                         results = vec![context.forms.lock().unwrap().inline_result(unit)?];
                         continue;
                     }
@@ -646,56 +671,45 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                     vec![context.owner],
                 )?;
                 let mut body = body;
-                let source = context.forms.lock().unwrap().rich_source(&id);
-                if let Some(source) = source {
-                    let mut rich = grammers_client::message::InputRichMessage::html(source).raw;
-                    let bot = context
-                        .bot
-                        .read()
-                        .await
-                        .clone()
-                        .context("inline bot unavailable")?;
-                    let prepared = crate::rich_media::prepare(&bot.bot.client, &mut rich).await;
-                    if let Err(error) = prepared {
-                        context.forms.lock().unwrap().remove(&id);
-                        return Err(error);
-                    }
-                    body =
-                        body.rich_message(grammers_client::message::InputRichMessage { raw: rich });
-                }
-                let result = m.respond(body).await;
-                match result {
-                    Ok(sent) => context.forms.lock().unwrap().bind_message(
-                        &id,
-                        sent.peer_id().bot_api_dialog_id_unchecked(),
-                        sent.id(),
-                    ),
-                    Err(error) => {
-                        let error = anyhow::Error::from(error);
-                        if crate::rich_html::rejected(&error) {
-                            tracing::warn!(error=%crate::output::censor(error.to_string(), &context.secrets), "Telegram rejected rich bot help; retrying structured plain fallback");
-                            let body = {
-                                let mut forms = context.forms.lock().unwrap();
-                                forms.plain_fallback(&id);
-                                forms.render(&id, 0)?
-                            };
-                            match m.respond(body).await {
-                                Ok(sent) => context.forms.lock().unwrap().bind_message(
-                                    &id,
-                                    sent.peer_id().bot_api_dialog_id_unchecked(),
-                                    sent.id(),
-                                ),
-                                Err(error) => {
-                                    context.forms.lock().unwrap().remove(&id);
-                                    return Err(error.into());
-                                }
-                            }
-                        } else {
+                let bot = context
+                    .bot
+                    .read()
+                    .await
+                    .clone()
+                    .context("inline bot unavailable")?;
+                loop {
+                    let source = context.forms.lock().unwrap().rich_source(&id);
+                    if let Some(source) = source {
+                        let mut rich = grammers_client::message::InputRichMessage::html(source).raw;
+                        if let Err(error) =
+                            crate::rich_media::prepare_screen(&bot.bot.client, &mut rich).await
+                        {
                             context.forms.lock().unwrap().remove(&id);
                             return Err(error);
                         }
+                        body = body
+                            .rich_message(grammers_client::message::InputRichMessage { raw: rich });
                     }
-                };
+                    match m.respond(body).await {
+                        Ok(sent) => {
+                            context.forms.lock().unwrap().bind_message(
+                                &id,
+                                sent.peer_id().bot_api_dialog_id_unchecked(),
+                                sent.id(),
+                            );
+                            break;
+                        }
+                        Err(error) => {
+                            let error = anyhow::Error::from(error);
+                            let mut forms = context.forms.lock().unwrap();
+                            if !crate::rich_html::rejected(&error) || !forms.retry_screen(&id) {
+                                forms.remove(&id);
+                                return Err(error);
+                            }
+                            body = forms.render(&id, 0)?;
+                        }
+                    }
+                }
             }
         }
         Update::CallbackQuery(q) => {
@@ -708,9 +722,14 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                     .click(data, q.sender_id().bare_id_unchecked());
                 let click = match click {
                     Ok(c) => c,
-                    Err(_) => {
+                    Err(error) => {
+                        let key = if error.to_string().contains("not authorized") {
+                            "button403"
+                        } else {
+                            "stale_button"
+                        };
                         q.answer()
-                            .alert("Form expired or access denied")
+                            .alert(context.original("$inline", key, &[]))
                             .send()
                             .await?;
                         return Ok(());
@@ -741,7 +760,8 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                 }
                 if matches!(
                     click.action,
-                    Action::Configure { .. }
+                    Action::Control(_)
+                        | Action::Configure { .. }
                         | Action::Settings { .. }
                         | Action::SettingsMaintenance { .. }
                 ) && !owners.contains(&q.sender_id().bare_id_unchecked())
@@ -872,11 +892,23 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                     };
                     return crate::update_flow::callback(context, &q, click.unit, action).await;
                 }
+                let mut consumed = false;
                 let edit = crate::forms::Edit::begin(&context.forms, &click.unit)?;
                 let result = async {
                 let message = match click.action {
                     Action::Account { .. } => {
                         unreachable!("account actions were handled before delegation")
+                    }
+                    Action::Control(op) => {
+                        anyhow::ensure!(click.owner==q.sender_id().bare_id_unchecked(),"only the caller can confirm");
+                        let once=matches!(op,crate::control_ui::Control::ClearDb|crate::control_ui::Control::ClearModules|crate::control_ui::Control::ClearModule(_)|crate::control_ui::Control::AddOwner(..)|crate::control_ui::Control::Grant(..));
+                        let (screen,toast)=crate::control_ui::callback(context,&click.unit,op).await?;
+                        consumed=once;
+                        if let Some((text,alert))=toast {
+                            if alert {let _=q.answer().alert(text).send().await;}
+                            else {let _=q.answer().text(text).send().await;}
+                        }
+                        context.forms.lock().unwrap().replace(&click.unit,screen)?
                     }
                     Action::Configure { state, operation } => {
                         anyhow::ensure!(
@@ -931,7 +963,7 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                                     .send()
                                     .await?;
                             } else {
-                                q.answer().text("Configuration value saved!").send().await?;
+                                q.answer().text(context.original("settings","setting_saved",&[])).send().await?;
                             }
                         }
                         context
@@ -1124,19 +1156,24 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                     if let Some(media) = media {
                         bot.bot.edit_callback_media(&q, message, &media).await?;
                     } else {
-                        if rich.is_some() {
-                            let result =
-                                bot.bot.edit_callback_rich(&q, message.clone(), rich).await;
-                            if result.as_ref().is_err_and(crate::rich_html::rejected_api)
-                                && context.forms.lock().unwrap().plain_fallback(&click.unit)
-                            {
-                                let plain = context.forms.lock().unwrap().render(&click.unit, 0)?;
-                                bot.bot.edit_callback(&q, plain).await?;
-                            } else {
-                                result?;
+                        let mut rich=rich;
+                        let mut message=message;
+                        loop {
+                            let Some(source)=rich else {
+                                bot.bot.edit_callback(&q, message).await?;
+                                break;
+                            };
+                            match bot.bot.edit_callback_rich(&q,message,Some(source)).await {
+                                Ok(_)=>break,
+                                Err(e) if crate::rich_html::rejected_api(&e) => {
+                                    tracing::warn!(kind=?e.kind,"Telegram rejected rich callback edit");
+                                    let mut forms=context.forms.lock().unwrap();
+                                    if !forms.retry_screen(&click.unit) {return Err(e.into());}
+                                    message=forms.render(&click.unit,0)?;
+                                    rich=forms.rich_source(&click.unit);
+                                }
+                                Err(e)=>return Err(e.into()),
                             }
-                        } else {
-                            bot.bot.edit_callback(&q, message).await?;
                         }
                     }
                 }
@@ -1145,18 +1182,28 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                 if result.is_ok() {
                     edit.commit();
                 } else {
+                    // A completed destructive action must never regain a live confirmation.
+                    if consumed {
+                        context.forms.lock().unwrap().remove(&click.unit);
+                    }
                     // Roll back before notifying: the button still visible in Telegram must work.
                     drop(edit);
                     let _ = q
                         .answer()
-                        .alert("Could not update the form. Please try again.")
+                        .alert(
+                            crate::emoji::parse(&context.original("$inline", "invoke_failed", &[]))
+                                .0,
+                        )
                         .send()
                         .await;
                 }
                 return result;
             }
             if !owners.contains(&q.sender_id().bare_id_unchecked()) {
-                q.answer().alert("Owner only").send().await?;
+                q.answer()
+                    .alert(context.original("$inline", "button403", &[]))
+                    .send()
+                    .await?;
                 return Ok(());
             }
             let data = std::str::from_utf8(q.data()).unwrap_or_default();
@@ -1164,11 +1211,19 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                 .strip_prefix("help:")
                 .and_then(|s| s.parse::<usize>().ok())
             {
-                q.answer()
-                    .edit(screen(context, q.sender_id().bare_id_unchecked(), page).await?)
-                    .await?;
+                let help = crate::help::build(
+                    context,
+                    q.sender_id().bare_id_unchecked(),
+                    None,
+                    &crate::help::State {
+                        page,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+                edit_menu(context, &q, help).await?;
             } else if data == "config" {
-                q.answer().edit(InputMessage::new().text(format!("Prefix: {}\nLanguage: {}\nUse {}config in Saved Messages to edit module settings.",context.db.prefix(),context.db.language(),context.db.prefix())).reply_markup(ReplyMarkup::from_buttons(&[vec![Button::data("‹ Help",b"help:0".to_vec())]]))).await?;
+                edit_menu(context, &q, crate::screens::config(context, "")?).await?;
             } else {
                 q.answer().send().await?;
             }

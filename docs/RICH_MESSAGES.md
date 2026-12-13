@@ -26,7 +26,7 @@ chapters 6–8; Telegram [rich formatting](https://core.telegram.org/bots/api/ri
   overwrite a newer form revision.
 
 This photo preparation currently covers HTML photo blocks in form inline delivery,
-native rich callback edits, and bot `/help`. It is not a general Markdown/video/audio
+native rich callback edits, bot `/help`, Premium `.info` and `.ping`. It is not a general Markdown/video/audio
 uploader, outgoing blocks API, or complete validation of all Telegram rich limits.
 Uploads on separate re-renders are not yet deduplicated; no durable photo cache is
 introduced. File-reference expiry still propagates as an error instead of silently
@@ -66,11 +66,19 @@ invented mapping from arbitrary Telegram document IDs to upstream named icons.
 
 ## Delivery and error boundaries
 
+A screen with a leading banner has a five-second upload budget. If the banner fails,
+the remaining rich content is prepared again. A recognized rejection can trigger one
+simplified rich attempt without a leading image or custom emoji before the keyboard
+fallback. A form without decoration skips this extra attempt. Ordinary fallback pages
+do not add navigation to single-page rich content. Empty keyboards are omitted.
+The account cards still honor Premium and the original opt-in rich_mode setting.
+
+
 Help delivery is rich-first for both `.help` and bot `/help`; the legacy help navigation
 also no longer forces plain mode. When a connected inline bot fails to deliver `.help`,
 the command propagates that failure instead of silently replacing it with ordinary HTML.
 The no-bot path still provides non-interactive text help. A recognized rich rejection
-while answering an inline query retries the same query with structured fallback; actual
+while answering an inline query retries the same query as described above; actual
 answer errors are retained per form and consumed by the sending account, rather than
 being replaced by a generic empty-result error. Every automatic rich fallback logs its
 reason. Tests verify the help inline result contains a rich HTML payload with bound

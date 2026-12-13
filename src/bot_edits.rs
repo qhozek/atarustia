@@ -101,8 +101,8 @@ pub fn inline(
     };
     Ok(tl::functions::messages::EditInlineBotMessage {
         id,
-        no_webpage: content.no_webpage,
-        invert_media: content.invert_media,
+        no_webpage: rich.is_none() && content.no_webpage,
+        invert_media: rich.is_none() && content.invert_media,
         message: if rich.is_some() {
             None
         } else {
@@ -133,7 +133,7 @@ pub fn rich(
         message: None,
         entities: None,
         media: None,
-        reply_markup: markup,
+        reply_markup: inline_markup(markup),
         rich_message: Some(value.to_tl()?),
         schedule_date: None,
         schedule_repeat_period: None,

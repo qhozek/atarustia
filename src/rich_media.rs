@@ -180,3 +180,99 @@ pub async fn prepare(client: &Client, rich: &mut tl::enums::InputRichMessage) ->
     }
     Ok(())
 }
+
+// Only a leading, optional banner can be dropped. Never strip arbitrary body images.
+fn without_banner(source: &str) -> Option<&str> {
+    let tag = IMAGES.captures(source)?.name("image")?;
+    if tag.start() != 0 {
+        return None;
+    }
+    let rest = source[tag.end()..].trim_start_matches('\n');
+    (!rest.trim().is_empty()).then_some(rest)
+}
+
+pub(crate) fn simplify(source: &str) -> Option<String> {
+    let simpler = crate::emoji::normalize(without_banner(source).unwrap_or(source), false);
+    (simpler != source).then_some(simpler)
+}
+
+pub(crate) async fn prepare_screen(
+    client: &Client,
+    rich: &mut tl::enums::InputRichMessage,
+) -> Result<()> {
+    let optional =
+        matches!(rich,tl::enums::InputRichMessage::Html(v) if without_banner(&v.html).is_some());
+    if !optional {
+        return prepare(client, rich).await;
+    }
+    // Leave time for the inline answer even on a slow upload.
+    let result =
+        tokio::time::timeout(std::time::Duration::from_secs(5), prepare(client, rich)).await;
+    if matches!(result, Ok(Ok(()))) {
+        return Ok(());
+    }
+    if let tl::enums::InputRichMessage::Html(v) = rich
+        && let Some(rest) = without_banner(&v.html)
+    {
+        tracing::warn!(
+            timeout = result.is_err(),
+            "banner unavailable; keeping Rich HTML without it"
+        );
+        v.html = rest.to_owned();
+    }
+    prepare(client, rich).await
+}
+
+/// Deliver a Premium user card. The bot's inline result path is independent of Premium.
+pub(crate) async fn card(
+    client: &Client,
+    peer: grammers_session::types::PeerRef,
+    edit: Option<i32>,
+    reply: Option<i32>,
+    source: String,
+) -> Result<bool> {
+    use grammers_client::message::{InputMessage, InputRichMessage};
+    let mut source = crate::rich_html::to_rich(&crate::emoji::normalize(&source, true));
+    loop {
+        let mut raw = InputRichMessage::html(&source).raw;
+        prepare_screen(client, &mut raw).await?;
+        let result = if let Some(id) = edit {
+            let mut request = crate::bot_edits::rich(
+                peer,
+                id,
+                &crate::bot_edits::RichText::Html {
+                    source: source.clone(),
+                },
+                None,
+            )?;
+            request.rich_message = Some(raw);
+            client.invoke(&request).await.map(|_| ())
+        } else {
+            client
+                .send_message(
+                    peer,
+                    InputMessage::new()
+                        .rich_message(InputRichMessage { raw })
+                        .reply_to(reply),
+                )
+                .await
+                .map(|_| ())
+        };
+        match result {
+            Ok(()) => return Ok(true),
+            Err(error) => {
+                let error = anyhow::Error::from(error);
+                if !crate::rich_html::rejected(&error) {
+                    return Err(error);
+                }
+                if let Some(simpler) = simplify(&source) {
+                    tracing::warn!("rich card rejected; retrying without decorations");
+                    source = simpler;
+                } else {
+                    tracing::warn!("rich card rejected; using regular message");
+                    return Ok(false);
+                }
+            }
+        }
+    }
+}

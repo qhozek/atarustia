@@ -345,7 +345,7 @@ pub fn inline_result(
         article.raw.send_message = if let Some(rich) = rich {
             tl::types::InputBotInlineMessageRichMessage {
                 rich_message: grammers_client::message::InputRichMessage::html(rich).raw,
-                reply_markup: content.reply_markup,
+                reply_markup: crate::bot_edits::inline_markup(content.reply_markup),
             }
             .into()
         } else {

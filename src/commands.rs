@@ -2,7 +2,7 @@ use crate::{
     backup,
     database::Database,
     modules::Registry,
-    security::{self, Grant, Permission},
+    security::{self, Permission},
     telegram,
     web::WebState,
 };
@@ -38,7 +38,10 @@ pub const BUILTINS: &[(&str, &str)] = &[
         "restoremods",
         "в ответ на backup JSON — подготовить модули к одобрению",
     ),
-    ("clearmodules", "confirm — удалить все внешние модули"),
+    (
+        "clearmodules",
+        "удалить все внешние модули с подтверждением",
+    ),
     ("settings", "меню NoNick, Grep, InlineLogs и обслуживания"),
     (
         "help",
@@ -48,7 +51,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("ataraxia", "информация о платформе"),
     ("ping", "проверить отклик"),
     ("setprefix", "<prefix> — сменить префикс"),
-    ("setlang", "ru|en — язык"),
+    ("setlang", "[ru|en] — выбор языка"),
     ("aliases", "список алиасов"),
     ("addalias", "<alias> <command> — добавить алиас"),
     ("delalias", "<alias> — удалить алиас"),
@@ -70,10 +73,10 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("ec", "<C source> — gcc"),
     ("ecpp", "<C++ source> — g++"),
     ("enode", "<JavaScript> — node"),
-    ("security", "<command> owner|private|group|everyone — права"),
+    ("security", "[команда] — настроить права доступа"),
     ("ownerlist", "список владельцев"),
-    ("owneradd", "<id> — добавить владельца"),
-    ("ownerrm", "<id> — удалить владельца"),
+    ("owneradd", "[пользователь или ответ] — добавить владельца"),
+    ("ownerrm", "[пользователь или ответ] — удалить владельца"),
     ("tsec", "<id> <command> <seconds> — временный доступ"),
     (
         "backupall",
@@ -493,6 +496,9 @@ impl Context {
         Ok(())
     }
     async fn execute(&self, m: &Message, name: &str, args: &str) -> Result<Option<String>> {
+        if crate::control_ui::open(self, m, name, args).await? {
+            return Ok(None);
+        }
         if name == "help" {
             crate::help::send(self, m, args).await?;
             return Ok(None);
@@ -521,28 +527,10 @@ impl Context {
             if let Some(bot) = self.bot.read().await.clone() {
                 bot.form(self, m, screen).await?;
             } else {
-                let input = crate::emoji::input(&crate::original::emoji_html(
-                    &screen.text,
-                    self.db
-                        .get("RustRuntime", "premium")
-                        .as_bool()
-                        .unwrap_or(false),
-                ))
-                .link_preview(false);
-                if m.outgoing() {
-                    m.edit(input).await?;
-                } else {
-                    m.reply(input).await?;
-                }
+                self.answer_html(m, &crate::control_ui::unavailable(&self.db))
+                    .await?;
             }
             return Ok(None);
-        }
-        if name == "tsec"
-            || crate::security_commands::COMMANDS
-                .iter()
-                .any(|(n, _)| *n == name)
-        {
-            return crate::security_commands::execute(self, m, name, args).await;
         }
         if crate::preferences::COMMANDS.iter().any(|(n, _)| *n == name) {
             return crate::preferences::execute(self, m, name, args).await;
@@ -716,25 +704,6 @@ impl Context {
                     "Loop state saved".into()
                 }
             }
-            "logs" => {
-                ensure!(
-                    m.peer_id().bot_api_dialog_id_unchecked() == self.owner,
-                    "logs only in Saved Messages"
-                );
-                let text = crate::output::censor(
-                    String::from_utf8_lossy(&self.logs.snapshot()).to_string(),
-                    &self.secrets,
-                );
-                telegram::send_file(
-                    &self.client,
-                    telegram::peer(m).await?,
-                    "ataraxia-logs.txt",
-                    self.logs.redact(text).into_bytes(),
-                    "Confidential runtime logs",
-                )
-                .await?;
-                return Ok(None);
-            }
             "clearlogs" => {
                 self.logs.clear();
                 self.answer_html(m, &self.original("test", "logs_cleared", &[]))
@@ -839,20 +808,6 @@ impl Context {
                     ],
                 );
                 self.answer_html(m, &text).await?;
-                return Ok(None);
-            }
-            "setlang" => {
-                ensure!(matches!(args, "ru" | "en"), "use ru or en");
-                self.db.set("atarustia.translations", "lang", args)?;
-                self.answer_html(
-                    m,
-                    &self.original(
-                        "translations",
-                        "lang_saved",
-                        &[if args == "en" { "🇬🇧" } else { "🇷🇺" }.into()],
-                    ),
-                )
-                .await?;
                 return Ok(None);
             }
             "aliases" => {
@@ -1004,11 +959,6 @@ impl Context {
                 crate::module_lifecycle::remove(self, args).await?;
                 self.tr("module_removed", &[])
             }
-            "clearmodules" => {
-                ensure!(args == "confirm", "usage: clearmodules confirm");
-                crate::module_lifecycle::clear(self).await?;
-                "Внешние модули удалены".into()
-            }
             "ml" => {
                 let p = self
                     .modules
@@ -1046,90 +996,6 @@ impl Context {
                 let result = tokio::select! {_=token.cancelled()=>Err(anyhow::anyhow!("execution cancelled")),result=self.run_native(name,args)=>result};
                 self.jobs.remove(chat, m.id());
                 result?
-            }
-            "ownerlist" => format!("Owners: {:?}", security::owners(&self.db, self.owner)),
-            "owneradd" | "ownerrm" => {
-                let id: i64 = args.parse().context("numeric user ID required")?;
-                ensure!(id > 0, "invalid user ID");
-                let mut owners = security::owners(&self.db, self.owner);
-                if name == "owneradd" {
-                    if !owners.contains(&id) {
-                        owners.push(id);
-                    }
-                } else {
-                    ensure!(id != self.owner, "primary owner cannot be removed");
-                    owners.retain(|x| *x != id);
-                }
-                self.db.set(
-                    "atarustia.security",
-                    "owner",
-                    serde_json::to_value(&owners)?,
-                )?;
-                format!("Owners: {owners:?}")
-            }
-            "security" => {
-                if let Some(spec) = args.strip_prefix("bounding ") {
-                    let permission = Permission::parse(spec.trim())?;
-                    self.db.set(
-                        "atarustia.security",
-                        "bounding_mask",
-                        json!(permission.bits()),
-                    )?;
-                    return Ok(Some(format!("Bounding mask: {}", permission.bits())));
-                }
-                let (cmd, mask) = args
-                    .split_once(char::is_whitespace)
-                    .context("usage: security <command> owner|private|group|everyone")?;
-                ensure!(
-                    is_builtin(cmd) || self.modules.lock().unwrap().command(cmd).is_some(),
-                    "unknown command"
-                );
-                ensure!(
-                    !security::owner_only(cmd),
-                    "this command is always owner-only"
-                );
-                let permission = Permission::parse(mask.trim())?;
-                let mut masks = self
-                    .db
-                    .get("atarustia.security", "masks")
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default();
-                masks.insert(cmd.into(), serde_json::to_value(permission)?);
-                self.db
-                    .set("atarustia.security", "masks", Value::Object(masks))?;
-                "Права сохранены".into()
-            }
-            "tsec" => {
-                let p: Vec<_> = args.split_whitespace().collect();
-                ensure!(p.len() == 3, "usage: tsec <id> <command> <seconds>");
-                let user: i64 = p[0].parse()?;
-                let seconds: u64 = p[2].parse()?;
-                ensure!(
-                    user > 0 && seconds > 0 && seconds <= 365 * 86400,
-                    "invalid user or duration"
-                );
-                ensure!(!security::owner_only(p[1]), "cannot delegate this command");
-                ensure!(
-                    is_builtin(p[1]) || self.modules.lock().unwrap().command(p[1]).is_some(),
-                    "unknown command"
-                );
-                let mut grants: Vec<Grant> =
-                    serde_json::from_value(self.db.get("atarustia.security", "grants"))
-                        .unwrap_or_default();
-                grants.retain(|g| g.expires == 0 || g.expires > security::now());
-                grants.push(Grant {
-                    user: Some(user),
-                    chat: None,
-                    command: p[1].into(),
-                    expires: security::now() + seconds,
-                });
-                self.db.set(
-                    "atarustia.security",
-                    "grants",
-                    serde_json::to_value(grants)?,
-                )?;
-                "Временное разрешение сохранено".into()
             }
             "backupall" | "backupdb" | "backupmods" => {
                 let kind = match name {
@@ -1197,13 +1063,6 @@ impl Context {
                 } else {
                     "БД восстановлена".into()
                 }
-            }
-            "set_backup_period" => {
-                let hours: u64 = args.parse().context("hours must be an integer")?;
-                ensure!(hours <= 8760, "maximum 8760 hours");
-                self.db.set("RustBackup", "hours", hours)?;
-                self.db.set("RustBackup", "last", security::now())?;
-                format!("Период резервного копирования: {hours} ч (0 = выключено)")
             }
             "weburl" => {
                 ensure!(

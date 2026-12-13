@@ -1183,7 +1183,7 @@ impl NativeBot {
         let rich = rich.map(|s| crate::bot_edits::RichText::Html { source: s.into() });
         let mut request = crate::bot_edits::inline(id.clone(), message, rich.as_ref(), media)?;
         if let Some(rich) = &mut request.rich_message {
-            crate::rich_media::prepare(&self.client, rich).await?;
+            crate::rich_media::prepare_screen(&self.client, rich).await?;
         }
         self.invoke_inline_dc(id.dc_id(), &request).await?;
         Ok(())
@@ -1210,9 +1210,11 @@ impl NativeBot {
             .map(crate::markup::keyboard)
             .transpose()?
             .map(|k| k.raw);
-        self.client
-            .invoke(&crate::bot_edits::rich(peer, id, rich, markup)?)
-            .await?;
+        let mut request = crate::bot_edits::rich(peer, id, rich, markup)?;
+        if let Some(rich) = &mut request.rich_message {
+            crate::rich_media::prepare(&self.client, rich).await?;
+        }
+        self.client.invoke(&request).await?;
         Ok(())
     }
     pub async fn send_rich(
@@ -1221,8 +1223,10 @@ impl NativeBot {
         rich: &crate::bot_edits::RichText,
         keyboard: Option<&[Vec<crate::markup::Key>]>,
     ) -> Result<Message> {
-        let mut input = InputMessage::new()
-            .rich_message(grammers_client::message::InputRichMessage { raw: rich.to_tl()? });
+        let mut raw = rich.to_tl()?;
+        crate::rich_media::prepare(&self.client, &mut raw).await?;
+        let mut input =
+            InputMessage::new().rich_message(grammers_client::message::InputRichMessage { raw });
         if let Some(keys) = keyboard {
             input = input.reply_markup(crate::markup::keyboard(keys)?);
         }
@@ -1408,7 +1412,7 @@ impl NativeBot {
             let mut request =
                 crate::bot_edits::inline(q.msg_id.clone(), message, rich.as_ref(), None)?;
             if let Some(rich) = &mut request.rich_message {
-                crate::rich_media::prepare(&self.client, rich).await?;
+                crate::rich_media::prepare_screen(&self.client, rich).await?;
             }
             let dc = q.msg_id.dc_id();
             self.invoke_inline_dc(dc, &request).await?;
@@ -1429,7 +1433,7 @@ impl NativeBot {
                 content.reply_markup,
             )?;
             if let Some(rich) = &mut request.rich_message {
-                crate::rich_media::prepare(&self.client, rich).await?;
+                crate::rich_media::prepare_screen(&self.client, rich).await?;
             }
             self.client.invoke(&request).await?;
         } else {

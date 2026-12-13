@@ -466,29 +466,16 @@ async fn send_snapshot(
         } else {
             format!("<img src=\"{}\"/>\n{rich}", escape(&config.banner_url))
         };
-        let result = if message.outgoing() {
-            ctx.client
-                .invoke(&crate::bot_edits::rich(
-                    crate::telegram::peer(message).await?,
-                    message.id(),
-                    &crate::bot_edits::RichText::Html { source },
-                    None,
-                )?)
-                .await
-                .map(|_| ())
-        } else {
-            ctx.client
-                .send_message(
-                    crate::telegram::peer(message).await?,
-                    input(&snapshot, &config, english, true, true, reply)?,
-                )
-                .await
-                .map(|_| ())
-        };
-        match result {
-            Ok(()) => return Ok(()),
-            Err(e) if unsupported(&e, true) => {}
-            Err(e) => return Err(e.into()),
+        if crate::rich_media::card(
+            &ctx.client,
+            crate::telegram::peer(message).await?,
+            message.outgoing().then_some(message.id()),
+            reply,
+            source,
+        )
+        .await?
+        {
+            return Ok(());
         }
     }
     let mut emoji = premium;

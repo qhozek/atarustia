@@ -10,6 +10,8 @@ use std::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
+    #[serde(skip)]
+    Control(crate::control_ui::Control),
     Account {
         ticket: String,
         operation: crate::accounts::Operation,
@@ -164,6 +166,7 @@ struct Unit {
     page: usize,
     rich_render: Option<String>,
     rich_failed: bool,
+    simple_rich: bool,
     help_return: Option<crate::help::State>,
     module: Option<String>,
     inline_command: Option<String>,
@@ -504,6 +507,7 @@ impl Forms {
                 page: 0,
                 rich_render: None,
                 rich_failed: false,
+                simple_rich: false,
                 help_return: None,
                 module: None,
                 inline_command: None,
@@ -556,11 +560,16 @@ impl Forms {
     }
     pub fn configuration(&self, id: &str) -> bool {
         self.units.get(id).is_some_and(|u| {
-            u.screen.config_fallback.is_some()
+            u.screen.help_state.is_some()
+                || u.screen.config_fallback.is_some()
                 || u.screen.buttons.iter().flatten().any(|k| {
                     matches!(
                         k.action,
-                        Some(Action::Settings { .. } | Action::SettingsMaintenance { .. })
+                        Some(
+                            Action::Control(_)
+                                | Action::Settings { .. }
+                                | Action::SettingsMaintenance { .. }
+                        )
                     )
                 })
         })
@@ -665,7 +674,8 @@ impl Forms {
             .context("form expired or button replaced")?;
         let unit = self.units.get(&id).context("form expired")?;
         ensure!(
-            user == unit.owner || unit.allow.contains(&user),
+            user == unit.owner
+                || (!matches!(action, Action::Control(_)) && unit.allow.contains(&user)),
             "button is not authorized for this user"
         );
         Ok(Click {
@@ -740,6 +750,28 @@ impl Forms {
             .get_mut(id)
             .and_then(|unit| unit.delivery_error.take())
     }
+    // Retry once without optional decoration before leaving the rich transport.
+    // Keep callbacks and their permission gates bound to the same unit.
+    pub fn retry_screen(&mut self, id: &str) -> bool {
+        if let Some(unit) = self.units.get_mut(id)
+            && !unit.rich_failed
+            && !unit.simple_rich
+            && let Some(source) = unit.rich_render.as_deref()
+            && let Some(simpler) = crate::rich_media::simplify(source)
+        {
+            tracing::warn!("retrying Rich HTML without banner or custom emoji");
+            unit.simple_rich = true;
+            unit.rich_render = Some(simpler);
+            unit.inline_snapshot = None;
+            return true;
+        }
+        let plain = self.plain_fallback(id);
+        if plain {
+            tracing::warn!("rich form unavailable, switching to structured text");
+        }
+        plain
+    }
+
     pub fn plain_fallback(&mut self, id: &str) -> bool {
         if let Some(unit) = self.units.get_mut(id) {
             if unit.screen.rich_html.is_some() && !unit.rich_failed {
@@ -805,6 +837,9 @@ impl Forms {
             .transpose()?;
         let pages = if let Some(pages) = &fallback_pages {
             vec![String::new(); pages.len()]
+        } else if !unit.rich_failed && unit.screen.rich_html.is_some() {
+            // Plain fallback pagination must not add a pager to a single rich article.
+            vec![String::new()]
         } else if !unit.screen.gallery.is_empty() && unit.screen.pages.is_empty() {
             vec![unit.screen.text.clone(); unit.screen.gallery.len()]
         } else if unit.screen.pages.is_empty() {
@@ -875,7 +910,12 @@ impl Forms {
                     ),
                 );
             }
-            unit.rich_render = Some(crate::rich_html::to_rich(&rich));
+            let rich = crate::rich_html::to_rich(&rich);
+            unit.rich_render = Some(if unit.simple_rich {
+                crate::rich_media::simplify(&rich).unwrap_or(rich)
+            } else {
+                rich
+            });
         }
         // Reserve room for the bottom keyboard and navigation, as upstream fit_keyboard does.
         let reserved = rows.iter().map(Vec::len).sum::<usize>()
@@ -1031,9 +1071,12 @@ impl Forms {
         } else {
             InputMessage::new().text(body)
         };
-        Ok(message
-            .link_preview(unit.screen.link_preview)
-            .reply_markup(ReplyMarkup::from_buttons(&keyboard)))
+        let message = message.link_preview(unit.screen.link_preview);
+        Ok(if keyboard.is_empty() {
+            message
+        } else {
+            message.reply_markup(ReplyMarkup::from_buttons(&keyboard))
+        })
     }
 }
 #[cfg(test)]
@@ -1467,4 +1510,26 @@ mod tests {
         forms.remove(&id);
         assert!(forms.inputs.is_empty());
     }
+}
+
+#[test]
+fn owner_confirmation_tokens_are_private_and_expire_on_cancel() {
+    let mut forms = Forms::default();
+    let screen = Screen {
+        text: "Confirm".into(),
+        buttons: vec![vec![Key {
+            text: "Confirm".into(),
+            url: None,
+            action: Some(Action::Control(crate::control_ui::Control::ClearDb)),
+        }]],
+        close_button: false,
+        ..Default::default()
+    };
+    let (id, _) = forms.create(screen, 1, vec![2]).unwrap();
+    let token = forms.units[&id].tokens[0].clone();
+    assert!(forms.click(&token, 2).is_err());
+    assert!(forms.click(&token, 1).is_ok());
+    forms.remove(&id);
+    assert!(forms.click(&token, 1).is_err());
+    assert!(serde_json::from_str::<Action>(r#"{"type":"control","value":"clear_db"}"#).is_err());
 }

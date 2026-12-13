@@ -1,10 +1,10 @@
 use crate::{
     commands::Context,
-    security::{self, Permission, Rule, RuleKind, SecurityGroup, TargetRule},
+    security::{self, Permission, Rule, RuleKind, TargetRule},
 };
 use anyhow::{Context as _, Result, ensure};
 use grammers_client::message::Message;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub const COMMANDS: &[(&str, &str)] = &[
     ("newsgroup", "<name> — создать группу доступа"),
@@ -18,8 +18,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "user|chat|group <target> <rule> — удалить разрешение",
     ),
     ("tsecclr", "user|chat|group <target> — очистить разрешения"),
-    ("inlinesec", "<command> owner|everyone — inline-доступ"),
-    ("querysec", "on|off — внешние inline-запросы"),
+    ("inlinesec", "[команда] — права inline-команд"),
+    ("querysec", "настройка внешних inline-запросов"),
 ];
 pub async fn resolve_user(ctx: &Context, m: &Message, value: Option<&str>) -> Result<i64> {
     if let Some(value) = value {
@@ -48,7 +48,7 @@ pub async fn resolve_user(ctx: &Context, m: &Message, value: Option<&str>) -> Re
         .context("reply has no user sender")?;
     Ok(sender.bare_id_unchecked())
 }
-fn check_rule(ctx: &Context, rule: &Rule) -> Result<()> {
+pub(crate) fn check_rule(ctx: &Context, rule: &Rule) -> Result<()> {
     let registry = ctx.modules.lock().unwrap();
     ensure!(
         match rule.kind {
@@ -63,7 +63,7 @@ fn check_rule(ctx: &Context, rule: &Rule) -> Result<()> {
     );
     Ok(())
 }
-pub async fn execute(
+pub(crate) async fn execute(
     ctx: &Context,
     m: &Message,
     command: &str,
@@ -72,65 +72,7 @@ pub async fn execute(
     let p: Vec<_> = args.split_whitespace().collect();
     let mut groups = security::groups(&ctx.db);
     let text = match command {
-        "newsgroup" => {
-            ensure!(
-                p.len() == 1 && security::group_name(p[0]),
-                "usage: newsgroup <alphanumeric_name>"
-            );
-            ensure!(!groups.contains_key(p[0]), "group exists");
-            groups.insert(
-                p[0].into(),
-                SecurityGroup {
-                    name: p[0].into(),
-                    users: vec![],
-                    permissions: vec![],
-                },
-            );
-            ctx.db.set(
-                "atarustia.security",
-                "sgroups",
-                serde_json::to_value(groups)?,
-            )?;
-            "Security group created".into()
-        }
-        "delsgroup" => {
-            ensure!(groups.remove(args).is_some(), "unknown group");
-            ctx.db.set(
-                "atarustia.security",
-                "sgroups",
-                serde_json::to_value(groups)?,
-            )?;
-            "Security group deleted".into()
-        }
-        "sgroups" => serde_json::to_string_pretty(&groups)?,
-        "sgroup" => serde_json::to_string_pretty(groups.get(args).context("unknown group")?)?,
-        "sgroupadd" | "sgroupdel" => {
-            ensure!(
-                !p.is_empty() && p.len() <= 2,
-                "usage: sgroupadd <group> [user]"
-            );
-            let user = resolve_user(ctx, m, p.get(1).copied()).await?;
-            let group = groups.get_mut(p[0]).context("unknown group")?;
-            if command == "sgroupadd" {
-                if !group.users.contains(&user) {
-                    group.users.push(user);
-                }
-            } else {
-                group.users.retain(|id| *id != user);
-            }
-            ctx.db.set(
-                "atarustia.security",
-                "sgroups",
-                serde_json::to_value(groups)?,
-            )?;
-            "Group membership saved".into()
-        }
         "tsec" => {
-            if p.is_empty() {
-                return Ok(Some(serde_json::to_string_pretty(
-                    &json!({"targeted":ctx.db.get("atarustia.security","targeted"),"legacy_grants":ctx.db.get("atarustia.security","grants"),"groups":groups}),
-                )?));
-            }
             let (kind, target, raw, duration) = if p.len() == 3 {
                 ("user", p[0], p[1], p[2])
             } else {
@@ -245,40 +187,6 @@ pub async fn execute(
             }
             "Permissions removed".into()
         }
-        "inlinesec" => {
-            ensure!(p.len() == 2, "usage: inlinesec <command> owner|everyone");
-            ensure!(
-                matches!(p[1], "owner" | "everyone"),
-                "invalid inline permission"
-            );
-            ensure!(
-                matches!(p[0], "help" | "ping")
-                    || ctx
-                        .modules
-                        .lock()
-                        .unwrap()
-                        .command(p[0])
-                        .is_some_and(|(_, c)| c.inline),
-                "unknown inline command"
-            );
-            let permission: Permission = serde_json::from_value(json!(p[1]))?;
-            let mut masks = ctx
-                .db
-                .get("atarustia.security", "inline_masks")
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            masks.insert(p[0].into(), serde_json::to_value(permission)?);
-            ctx.db
-                .set("atarustia.security", "inline_masks", Value::Object(masks))?;
-            "Inline permissions saved".into()
-        }
-        "querysec" => {
-            ensure!(matches!(args, "on" | "off"), "usage: querysec on|off");
-            ctx.db
-                .set("atarustia.security", "allow_inline_query", args == "on")?;
-            format!("External inline queries: {args}")
-        }
         _ => return Ok(None),
     };
     Ok(Some(text))
@@ -300,9 +208,10 @@ pub fn inline_allowed(
         return false;
     }
     security::targeted(db, user, 0, command, None, true)
-        || db
-            .get("atarustia.security", "inline_masks")
-            .get(command)
-            .and_then(Value::as_str)
-            == Some("everyone")
+        || security::effective(db, Permission::Everyone).bits() & Permission::EVERYONE != 0
+            && db
+                .get("atarustia.security", "inline_masks")
+                .get(command)
+                .and_then(Value::as_str)
+                == Some("everyone")
 }

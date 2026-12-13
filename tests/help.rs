@@ -463,3 +463,40 @@ fn private_help_navigation_context_is_not_serialized_into_module_payloads() {
             .is_none()
     );
 }
+
+#[test]
+fn retry_preserves_rich_navigation_before_text_fallback() {
+    use grammers_client::tl::enums::{
+        InputBotInlineMessage as Msg, InputBotInlineResult as Result, InputRichMessage as Rich,
+    };
+    let mut forms = Forms::default();
+    let (id, _) = forms
+        .create(render(&catalog(), &State::default(), true), 123, vec![])
+        .unwrap();
+    let read = |forms: &mut Forms| {
+        let Result::Result(result) = forms.inline_result(&id).unwrap() else {
+            panic!()
+        };
+        result.send_message
+    };
+    let Msg::RichMessage(first) = read(&mut forms) else {
+        panic!()
+    };
+    let Rich::Html(full) = first.rich_message else {
+        panic!()
+    };
+    assert!(full.html.contains("<img"));
+    assert!(forms.retry_screen(&id));
+    let Msg::RichMessage(retry) = read(&mut forms) else {
+        panic!()
+    };
+    let Rich::Html(simple) = retry.rich_message else {
+        panic!()
+    };
+    assert!(!simple.html.contains("<img"));
+    assert!(simple.html.contains("<details") && simple.html.contains("<tg-button"));
+    assert!(retry.reply_markup.is_some());
+    assert!(forms.retry_screen(&id));
+    assert!(matches!(read(&mut forms), Msg::Text(_)));
+    assert!(!forms.retry_screen(&id));
+}

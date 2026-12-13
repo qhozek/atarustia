@@ -15,11 +15,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("watchers", "список watchers и фильтров"),
     ("watcher", "<module> [-c|-p] [-o|-i] — настройки watcher"),
     ("watcherbl", "<module> — блокировка watcher в чате"),
-    (
-        "cleardb",
-        "confirm — очистить настройки с предварительной копией",
-    ),
-    ("clearmodule", "<module> confirm — очистить данные модуля"),
+    ("cleardb", "очистить настройки с предварительной копией"),
+    ("clearmodule", "<module> — очистить данные модуля"),
 ];
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -345,37 +342,6 @@ pub async fn execute(ctx: &Context, m: &Message, cmd: &str, args: &str) -> Resul
             ctx.db
                 .set("atarustia.main", "watcher_policies", Value::Object(all))?;
             serde_json::to_string_pretty(&policy)?
-        }
-        "cleardb" => {
-            ensure!(
-                args == "confirm" && m.peer_id().bot_api_dialog_id_unchecked() == ctx.owner,
-                "use cleardb confirm in Saved Messages"
-            );
-            let bytes = crate::backup::create(&ctx.db, &ctx.modules.lock().unwrap(), ctx.owner)?;
-            crate::backup::local(&ctx.root, &bytes, ctx.owner)?;
-            ctx.db.restore(json!({}))?;
-            "Database cleared; local backup saved".into()
-        }
-        "clearmodule" => {
-            let p: Vec<_> = args.split_whitespace().collect();
-            ensure!(
-                p.len() == 2 && p[1] == "confirm",
-                "usage: clearmodule <external_module> confirm"
-            );
-            ensure!(
-                ctx.modules
-                    .lock()
-                    .unwrap()
-                    .list()
-                    .iter()
-                    .any(|m| m.name == p[0]),
-                "unknown external module"
-            );
-            ctx.db.transaction(|data| {
-                data.remove(p[0]);
-                Ok(())
-            })?;
-            "Module data cleared".into()
         }
         _ => return Ok(None),
     };
