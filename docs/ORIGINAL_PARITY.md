@@ -180,7 +180,9 @@ live-подтверждение отображения help; ограничен�
   с исходным описанием, аватаром и topic emoji. Сохранённый account-owned форум со старым
   стандартным именем переименовывается без удаления тем; чтение старого topic-cache сохранено.
 - PNG `ataraxia.png`, `bot_pfp.png`, `ataraxia_backup.png` скопированы побайтово и проверяются
-  SHA-256. В обеих версиях README используется отдельный логотип `assets/atarustia.png`.
+  SHA-256. В обеих версиях README, в `!info` и в Rich HTML для `!help` используется логотип
+  `assets/atarustia.png`. Старые стандартные ссылки на баннер заменяются при чтении настроек.
+  Пользовательские ссылки и отключённые баннеры сохраняются.
 
 Это не завершённая визуальная parity: live оригинальный help fallback, custom placeholders
 модулей, весь набор текстов security/loader/backup/executor, логи, предложение backup period,

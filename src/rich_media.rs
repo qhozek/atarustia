@@ -143,12 +143,23 @@ pub async fn prepare(client: &Client, rich: &mut tl::enums::InputRichMessage) ->
     );
     let mut stored = vec![];
     for photo in photos {
-        let media = if photo.url == crate::info::BANNER {
+        let bundled = match photo.url.as_str() {
+            crate::info::CARD_BANNER => Some((
+                "atarustia.png",
+                include_bytes!("../assets/atarustia.png").as_slice(),
+            )),
+            crate::info::BANNER => Some((
+                "ataraxia.png",
+                include_bytes!("../assets/ataraxia.png").as_slice(),
+            )),
+            _ => None,
+        };
+        let media = if let Some((name, bytes)) = bundled {
             crate::media::Media {
                 kind: crate::file_id::FileKind::Photo,
                 source: crate::media::Source::Bytes {
-                    name: "ataraxia.png".into(),
-                    data: include_bytes!("../assets/ataraxia.png").to_vec(),
+                    name: name.into(),
+                    data: bytes.to_vec(),
                 },
                 ..Default::default()
             }

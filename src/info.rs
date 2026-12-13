@@ -10,8 +10,11 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
 pub const MODULE: &str = "ataraxiaInfo";
+/// Original artwork still used by other Ataraxia screens.
 pub const BANNER: &str =
     "https://git.break.wtf/xenside/ataraxia/media/branch/main/assets/ataraxia.png";
+pub const CARD_BANNER: &str =
+    "https://raw.githubusercontent.com/qhozek/atarustia/main/assets/atarustia.png";
 pub const PLACEHOLDERS: &[&str] = &[
     "me",
     "codename",
@@ -53,21 +56,28 @@ impl Default for Config {
         Self {
             custom_message: None,
             rich_mode: false,
-            banner_url: BANNER.into(),
+            banner_url: CARD_BANNER.into(),
             quote_media: true,
             invert_media: true,
-            help_banner_url: BANNER.into(),
+            help_banner_url: CARD_BANNER.into(),
         }
     }
 }
 impl Config {
     pub fn load(db: &Database) -> Result<Self> {
         let saved = db.get(MODULE, "__config__");
-        let value: Self = if saved.is_null() {
+        let mut value: Self = if saved.is_null() {
             Self::default()
         } else {
             serde_json::from_value(saved)?
         };
+        // Older installs persisted the defaults along with unrelated settings.
+        let old_raw = BANNER.replace("/media/", "/raw/");
+        for url in [&mut value.banner_url, &mut value.help_banner_url] {
+            if url == BANNER || url == &old_raw {
+                *url = CARD_BANNER.into();
+            }
+        }
         value.validate()?;
         Ok(value)
     }

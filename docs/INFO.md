@@ -10,10 +10,10 @@ Prefix/Uptime; CPU/RAM/Kernel/Host. Ссылки ведут на владель�
 |---|---|---|
 | custom_message | null | HTML-шаблон вместо стандартного текста |
 | rich_mode | false | Rich HTML для Premium-аккаунта |
-| banner_url | баннер проекта | HTTPS-картинка; пустая строка выключает |
+| banner_url | [логотип atarustia](../assets/atarustia.png) | HTTPS-картинка; пустая строка выключает |
 | quote_media | true | Web-page preview вместо обычной фотографии |
 | invert_media | true | Картинка над текстом |
-| help_banner_url | баннер проекта | Картинка rich-справки; пустая строка выключает |
+| help_banner_url | [логотип atarustia](../assets/atarustia.png) | Картинка rich-справки; пустая строка выключает |
 
 Шаблон: `{me}`, `{codename}`, `{prefix}`, `{upd}`, `{uptime}`, `{cpu_usage}`, `{ram_usage}`,
 `{branch}`, `{commit}`, `{kernel}`, `{platform}`. Фигурные скобки — `{{` / `}}`.

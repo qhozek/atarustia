@@ -97,6 +97,42 @@ async fn help_catalogue_and_permissions_are_recomputed_after_revocation() {
     f.connection.close().await.unwrap();
 }
 #[tokio::test]
+async fn info_and_help_upgrade_only_the_original_banner_urls() {
+    use atarustia::info::{BANNER, CARD_BANNER, Config, MODULE};
+    let f = Fixture::new();
+    assert!(CARD_BANNER.ends_with("/assets/atarustia.png"));
+    assert_eq!(Config::default().banner_url, CARD_BANNER);
+    f.ctx
+        .db
+        .set(
+            MODULE,
+            "__config__",
+            json!({
+                "banner_url": BANNER,
+                "help_banner_url": BANNER.replace("/media/", "/raw/"),
+            }),
+        )
+        .unwrap();
+    let config = Config::load(&f.ctx.db).unwrap();
+    assert_eq!(config.banner_url, CARD_BANNER);
+    assert_eq!(config.help_banner_url, CARD_BANNER);
+    f.ctx
+        .db
+        .set(
+            MODULE,
+            "__config__",
+            json!({
+                "banner_url": "https://example.org/ataraxia.png",
+                "help_banner_url": "",
+            }),
+        )
+        .unwrap();
+    let custom = Config::load(&f.ctx.db).unwrap();
+    assert_eq!(custom.banner_url, "https://example.org/ataraxia.png");
+    assert_eq!(custom.help_banner_url, "");
+    f.connection.close().await.unwrap();
+}
+#[tokio::test]
 async fn core_info_settings_share_ui_validation_and_persistence() {
     let f = Fixture::new();
     let module = atarustia::info::MODULE;
@@ -138,7 +174,11 @@ async fn core_info_settings_share_ui_validation_and_persistence() {
     );
     let help = atarustia::screens::help(&f.ctx, None).unwrap();
     help.validate().unwrap();
-    assert!(help.rich_html.unwrap().contains("assets/ataraxia.png"));
+    assert!(
+        help.rich_html
+            .unwrap()
+            .contains(atarustia::info::CARD_BANNER)
+    );
     atarustia::screens::set_config(&f.ctx, module, "help_banner_url", json!("")).unwrap();
     assert!(
         !atarustia::screens::help(&f.ctx, None)
