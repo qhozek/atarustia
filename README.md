@@ -1,12 +1,25 @@
-# atarustia
+<p align="center">
+  <img src="assets/atarustia.png" width="720" alt="atarustia">
+</p>
 
-**[Ataraxia](https://git.break.wtf/xenside/ataraxia), but in Rust.**
+<h3 align="center"><a href="https://git.break.wtf/xenside/ataraxia">Ataraxia</a>, but in Rust.</h3>
 
-Юзербот для Telegram. Отправляй команды со своего аккаунта в любом чате. За меню и кнопки отвечает inline-бот.
+<p align="center">
+  <strong>English</strong> · <a href="README.ru.md">Русский</a>
+</p>
 
-## Запуск
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#modules">Modules</a> ·
+  <a href="docs/ORIGINAL_PARITY.md">Port status</a> ·
+  <a href="docs/SETUP.md">Setup guide</a>
+</p>
 
-Нужны Git, Rust 1.89+ и компилятор C. [Установка на Linux и Windows, Docker и systemd](docs/SETUP.md).
+atarustia is a Telegram userbot. Send commands from your own account and use an inline bot for menus and buttons.
+
+## Quick start
+
+You'll need Git, Rust 1.89 or later, and a C compiler.
 
 ```sh
 git clone https://github.com/qhozek/atarustia.git
@@ -14,32 +27,35 @@ cd atarustia
 cargo run --locked
 ```
 
-При первом запуске введи в терминале `api_id` и `api_hash` с [my.telegram.org](https://my.telegram.org/apps).
-Войди по QR-коду или номеру телефона. После входа atarustia настроит бота через BotFather и создаст служебный форум для логов, файлов и резервных копий.
+1. Get your `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org/apps) and enter them in the terminal.
+2. Sign in with a QR code or your phone number. On first launch, atarustia sets up an inline bot through BotFather and creates a forum for logs, files, and backups.
+3. Open **Saved Messages** and send `.help` to see your modules. The default prefix is `.`.
 
-Открой «Избранное» и отправь `.help`. По умолчанию префикс команд — точка.
+| Command | What it does |
+| :--- | :--- |
+| `.ping` | Check latency and uptime |
+| `.config` | Configure modules |
+| `.security` | Manage command permissions |
+| `.update` | Update atarustia. Without an inline bot, the update starts immediately. |
 
-| Команда | Действие |
-| --- | --- |
-| `.ping` | Задержка и время работы |
-| `.config` | Настройки модулей |
-| `.security` | Права доступа |
-| `.update` | Обновление (без inline-бота — сразу, без подтверждения) |
+## Modules
 
-## Модули
+Send a module file to **Saved Messages**, reply to it with `.loadmod`, then try its command.
 
-Отправь файл в «Избранное» и ответь на него командой `.loadmod`.
+| Example | Requires | Try it |
+| :--- | :--- | :--- |
+| [hello.module.json](examples/hello.module.json) | Default build | `.hello Rust` |
+| [PyEcho.py](examples/PyEcho.py) | [Python support](docs/PYTHON.md) | `.pyecho Hello` |
 
-- **JSON** — попробуй [hello.module.json](examples/hello.module.json), затем отправь `.hello Rust`.
-- **Python** — для файлов `.py` и команды `.e` нужна [сборка с Python](docs/PYTHON.md). Пример — [PyEcho.py](examples/PyEcho.py).
+> [!IMPORTANT]
+> Only load code you trust. Python modules and their dependencies run with the same permissions as atarustia. The `.e` command also requires Python support.
 
-Проверяй исходники перед установкой. Python-модули и их зависимости получают права процесса юзербота.
+## Moving to another machine
 
-## Данные
+Stop atarustia and copy the entire `data/` directory. **Keep it private.** It contains your sessions, encryption key, and bot tokens. Telegram backups omit the sessions and key.
 
-Не публикуй `data/`. В папке хранятся сессии, ключ шифрования и токены ботов.
-При переезде останови юзербота и перенеси папку целиком. В резервных копиях из Telegram нет сессий и ключа.
+Migrating from Ataraxia? [Import a session](docs/SESSION_MIGRATION.md) or [restore a ZIP or JSON backup](docs/LEGACY_BACKUPS.md).
 
-[Импорт сессий Ataraxia](docs/SESSION_MIGRATION.md) · [Восстановление из ZIP и JSON](docs/LEGACY_BACKUPS.md)
+---
 
-[Отличия от Ataraxia](docs/ORIGINAL_PARITY.md) · [Разработка модулей](docs/MODULES.md) · [Обновление](docs/UPDATER.md) · [AGPL-3.0-only](LICENSE) · [Авторы](NOTICE)
+[Module SDK](docs/MODULES.md) · [Updates](docs/UPDATER.md) · [AGPL-3.0-only](LICENSE) · [Credits](NOTICE)
