@@ -352,6 +352,69 @@ pub fn quickstart(english: bool, premium: bool) -> Result<InputMessage> {
             ])?),
     )
 }
+pub(crate) const BACKUP_CALLBACK: &str = "atarustia/backup/";
+const PERIODS: [u64; 10] = [1, 2, 4, 6, 8, 12, 24, 48, 168, 0];
+
+pub(crate) fn backup_hours(value: &str) -> Option<u64> {
+    PERIODS.into_iter().find(|hours| hours.to_string() == value)
+}
+
+fn backup_card(english: bool) -> Result<InputMessage> {
+    let rows = PERIODS
+        .chunks(3)
+        .map(|row| {
+            row.iter()
+                .map(|&hours| Key {
+                    text: if hours == 0 {
+                        "🚫 Never".into()
+                    } else {
+                        format!("🕰 {hours} h")
+                    },
+                    kind: Kind::Callback {
+                        data: format!("{BACKUP_CALLBACK}{hours}"),
+                    },
+                    style: Style::Default,
+                    emoji_id: None,
+                })
+                .collect()
+        })
+        .collect::<Vec<_>>();
+    Ok(
+        crate::emoji::input(&crate::original::text(english, "ataraxia_backup", "period"))
+            .reply_markup(crate::markup::keyboard(&rows)?),
+    )
+}
+
+pub(crate) async fn offer_backups(ctx: &Context, bot: &crate::bot::Bot) -> Result<()> {
+    if !ctx.db.get("RustBackup", "hours").is_null()
+        || ctx.db.get("RustBackup", "prompt")["bot"].as_i64() == Some(bot.id)
+    {
+        return Ok(());
+    }
+    let peer = grammers_session::types::PeerId::user(ctx.owner)
+        .unwrap()
+        .to_ambient_ref();
+    let english = ctx.db.language().starts_with("en");
+    let banner = crate::media::Media {
+        kind: crate::file_id::FileKind::Photo,
+        source: crate::media::Source::Bytes {
+            name: "atarustia_backup.png".into(),
+            data: include_bytes!("../assets/atarustia_backup.png").to_vec(),
+        },
+        ..Default::default()
+    };
+    let sent = match bot.send_media(peer, &banner, backup_card(english)?).await {
+        Ok(sent) => sent,
+        Err(_) => bot.send_message(peer, backup_card(english)?).await?,
+    };
+    ctx.db.set(
+        "RustBackup",
+        "prompt",
+        serde_json::json!({"bot":bot.id,"message":sent.message_id}),
+    )?;
+    Ok(())
+}
+
 pub async fn greet(ctx: &Context, bot: &crate::bot::Bot) -> Result<()> {
     if ctx
         .db
@@ -479,4 +542,37 @@ pub async fn inline_catalog(
     ));
     results.insert(0, summary);
     Ok(results)
+}
+
+#[test]
+fn backup_card_has_all_periods_and_never_in_both_languages() {
+    use grammers_client::{tl::enums as tl, update::Article};
+    for english in [true, false] {
+        let article = Article::new("backup", backup_card(english).unwrap());
+        let tl::InputBotInlineMessage::Text(body) = article.raw.send_message else {
+            panic!()
+        };
+        assert!(body.message.contains("ataraxiaBackup"));
+        let Some(tl::ReplyMarkup::ReplyInlineMarkup(markup)) = body.reply_markup else {
+            panic!()
+        };
+        assert_eq!(markup.rows.len(), 4);
+        let mut choices = Vec::new();
+        for row in markup.rows {
+            let tl::KeyboardInlineButtonRow::Row(row) = row;
+            for button in row.buttons {
+                let tl::KeyboardInlineButton::Button(button) = button;
+                let tl::InlineButtonType::Callback(cb) = button.r#type else {
+                    panic!()
+                };
+                let value = std::str::from_utf8(&cb.data)
+                    .unwrap()
+                    .strip_prefix(BACKUP_CALLBACK)
+                    .unwrap();
+                choices.push(backup_hours(value).unwrap());
+            }
+        }
+        assert_eq!(choices, [1, 2, 4, 6, 8, 12, 24, 48, 168, 0]);
+    }
+    assert_eq!(backup_hours("3"), None);
 }

@@ -296,6 +296,16 @@ async fn run_inner(
         ) {
             tracing::warn!("quickstart message deferred");
         }
+        if !matches!(
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                crate::presentation::offer_backups(&context, &bot.bot)
+            )
+            .await,
+            Ok(Ok(()))
+        ) {
+            tracing::warn!("backup frequency prompt deferred");
+        }
     }
     if let Err(error) = crate::update_flow::complete_for(&context, true).await {
         tracing::warn!(error=%error,"restart report deferred");
@@ -460,6 +470,40 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
         return Ok(());
     }
     if crate::config_ui::handle_bot_update(context, &update).await? {
+        return Ok(());
+    }
+    if let Update::CallbackQuery(query) = &update
+        && let Some(value) = std::str::from_utf8(query.data())
+            .ok()
+            .and_then(|d| d.strip_prefix(crate::presentation::BACKUP_CALLBACK))
+    {
+        let english = context.db.language().starts_with("en");
+        if let grammers_client::tl::enums::Update::BotCallbackQuery(raw) = &query.raw
+            && query.sender_id().bare_id_unchecked() == context.owner
+            && query.peer_id().bot_api_dialog_id_unchecked() == context.owner
+            && let Some(hours) = crate::presentation::backup_hours(value)
+            && crate::control_ui::save_backup_period(&context.db, hours, Some(raw.msg_id))?
+        {
+            let text = crate::original::message(
+                english,
+                "ataraxia_backup",
+                if hours == 0 { "never_bot" } else { "saved_bot" },
+                &[],
+                &[("prefix", context.db.prefix())],
+            );
+            query.answer().alert(text).send().await?;
+            if let Some(bot) = context.bot.read().await.clone() {
+                bot.bot
+                    .delete_message(query.peer_id().to_ambient_ref(), raw.msg_id)
+                    .await?;
+            }
+        } else {
+            query
+                .answer()
+                .alert(crate::original::text(english, "$inline", "button403"))
+                .send()
+                .await?;
+        }
         return Ok(());
     }
     if let Update::CallbackQuery(query) = &update

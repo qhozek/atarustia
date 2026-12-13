@@ -91,18 +91,7 @@ fn backup_period(db: &Database, args: &str) -> Result<Screen> {
     else {
         return Ok(done(strings(db, "ataraxia_backup", "invalid_args", &[])));
     };
-    db.transaction(|data| {
-        let config = data
-            .entry("RustBackup")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .context("invalid backup config")?;
-        config.insert("hours".into(), json!(hours));
-        if hours > 0 {
-            config.insert("last".into(), json!(security::now()));
-        }
-        Ok(())
-    })?;
+    save_backup_period(db, hours, None)?;
     let text = original::message(
         db.language().starts_with("en"),
         "ataraxia_backup",
@@ -111,6 +100,31 @@ fn backup_period(db: &Database, args: &str) -> Result<Screen> {
         &[("prefix", escape(&db.prefix()))],
     );
     Ok(done(format!("<b>{text}</b>")))
+}
+pub(crate) fn save_backup_period(
+    db: &Database,
+    hours: u64,
+    prompt_id: Option<i32>,
+) -> Result<bool> {
+    db.transaction(|data| {
+        let config = data
+            .entry("RustBackup")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .context("invalid backup config")?;
+        if let Some(id) = prompt_id
+            && (config.get("hours").is_some_and(|v| !v.is_null())
+                || config.get("prompt").and_then(|v| v["message"].as_i64()) != Some(i64::from(id)))
+        {
+            return Ok(false);
+        }
+        config.remove("prompt");
+        config.insert("hours".into(), json!(hours));
+        if hours > 0 {
+            config.insert("last".into(), json!(security::now()));
+        }
+        Ok(true)
+    })
 }
 fn bounds(db: &Database) -> u32 {
     db.get(SEC, "bounding_mask")
@@ -794,6 +808,20 @@ mod tests {
             );
             assert!(!text.contains("<@") && !text.contains("{prefix}"));
         }
+    }
+
+    #[test]
+    fn backup_prompt_only_accepts_the_current_message_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path(), 1).unwrap();
+        db.set("RustBackup", "prompt", json!({"bot":2,"message":42}))
+            .unwrap();
+        assert!(!save_backup_period(&db, 12, Some(41)).unwrap());
+        assert!(save_backup_period(&db, 0, Some(42)).unwrap());
+        assert!(!save_backup_period(&db, 24, Some(42)).unwrap());
+        assert_eq!(db.get("RustBackup", "hours"), 0);
+        backup_period(&db, "12").unwrap();
+        assert_eq!(db.get("RustBackup", "hours"), 12);
     }
 
     #[test]
