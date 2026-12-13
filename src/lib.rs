@@ -76,3 +76,6 @@ pub mod updater;
 pub mod validators;
 pub mod web;
 pub mod work_queue;
+
+#[cfg(feature = "python")]
+mod python;

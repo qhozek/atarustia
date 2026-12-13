@@ -297,6 +297,8 @@ struct Pending {
 pub struct Registry {
     root: PathBuf,
     packages: BTreeMap<String, Package>,
+    #[cfg(feature = "python")]
+    pub(crate) python: BTreeMap<String, crate::python::plugins::Plugin>,
     load_errors: BTreeMap<String, String>,
 }
 impl Registry {
@@ -692,6 +694,8 @@ impl Registry {
         let mut r = Self {
             root,
             packages: BTreeMap::new(),
+            #[cfg(feature = "python")]
+            python: BTreeMap::new(),
             load_errors: BTreeMap::new(),
         };
         let mut files = std::fs::read_dir(&r.root)?
@@ -732,6 +736,18 @@ impl Registry {
         Ok(r)
     }
     fn ensure_unique(&self, p: &Package) -> Result<()> {
+        #[cfg(feature = "python")]
+        ensure!(
+            !self
+                .python
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case(&p.manifest.name))
+                && p.manifest
+                    .commands
+                    .iter()
+                    .all(|c| self.python_module(&c.name).is_none()),
+            "package conflicts with a Python module"
+        );
         for existing in self
             .packages
             .values()
@@ -748,7 +764,15 @@ impl Registry {
         Ok(())
     }
     pub fn list(&self) -> Vec<Manifest> {
-        self.packages.values().map(|p| p.manifest.clone()).collect()
+        self.manifests()
+    }
+
+    pub(crate) fn has_command(&self, name: &str) -> bool {
+        self.python_module(name).is_some()
+            || self
+                .packages
+                .values()
+                .any(|p| p.manifest.commands.iter().any(|c| c.name == name))
     }
     pub fn load_errors(&self) -> BTreeMap<String, String> {
         self.load_errors.clone()
@@ -807,6 +831,29 @@ impl Registry {
         self.packages.remove(name);
         Ok(())
     }
+    pub(crate) fn manifests(&self) -> Vec<Manifest> {
+        let manifests = self.packages.values().map(|p| p.manifest.clone());
+        #[cfg(feature = "python")]
+        let manifests = manifests.chain(self.python.values().map(|p| p.manifest.clone()));
+        manifests.collect()
+    }
+
+    pub(crate) fn python_module(&self, name: &str) -> Option<(String, Permission, u64)> {
+        #[cfg(feature = "python")]
+        return self.python.values().find_map(|p| {
+            p.manifest
+                .commands
+                .iter()
+                .find(|c| c.name == name)
+                .map(|cmd| (p.manifest.name.clone(), cmd.permission, p.token))
+        });
+        #[cfg(not(feature = "python"))]
+        {
+            let _ = name;
+            None
+        }
+    }
+
     pub fn export(&self) -> Vec<Package> {
         self.packages.values().cloned().collect()
     }
@@ -843,7 +890,7 @@ impl Registry {
         updates
     }
 }
-pub async fn download(url: &str) -> Result<Package> {
+pub(crate) async fn fetch_source(url: &str, limit: usize) -> Result<Vec<u8>> {
     let parsed = reqwest::Url::parse(url)?;
     ensure!(parsed.scheme() == "https", "module URL must use HTTPS");
     let client = reqwest::Client::builder()
@@ -857,9 +904,13 @@ pub async fn download(url: &str) -> Result<Package> {
     );
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
-        ensure!(bytes.len() + chunk.len() <= MAX_SOURCE, "module too large");
+        ensure!(bytes.len() + chunk.len() <= limit, "module too large");
         bytes.extend_from_slice(&chunk);
     }
+    Ok(bytes)
+}
+pub async fn download(url: &str) -> Result<Package> {
+    let bytes = fetch_source(url, MAX_SOURCE).await?;
     let mut package: Package = serde_json::from_slice(&bytes).context(
         "expected a Rust/Rhai JSON module package; Python .py modules are not compatible",
     )?;

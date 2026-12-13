@@ -161,8 +161,7 @@ pub async fn execute(ctx: &Context, m: &Message, cmd: &str, args: &str) -> Resul
         }
         "nonickcmd" => {
             ensure!(
-                crate::commands::is_builtin(args)
-                    || ctx.modules.lock().unwrap().command(args).is_some(),
+                crate::commands::is_builtin(args) || ctx.modules.lock().unwrap().has_command(args),
                 "unknown command"
             );
             let on = toggle(&ctx.db, "atarustia.main", "nonickcmds", json!(args))?;

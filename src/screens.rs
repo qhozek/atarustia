@@ -40,6 +40,27 @@ pub fn config_for_unit(ctx: &Context, module: &str, unit: &str) -> Result<Screen
         Some(unit),
     )
 }
+fn config_namespace(ctx: &Context, module: &str) -> String {
+    #[cfg(feature = "python")]
+    if let Some(plugin) = ctx.modules.lock().unwrap().python.get(module) {
+        return plugin.class_name.clone();
+    }
+    #[cfg(not(feature = "python"))]
+    let _ = ctx;
+    module.to_owned()
+}
+
+pub(crate) fn saved_config(ctx: &Context, module: &str) -> Value {
+    let namespace = config_namespace(ctx, module);
+    let value = ctx.db.get(&namespace, "__config__");
+    // Early bridge builds stored Python options under the translated display name.
+    if value.is_null() && namespace != module {
+        ctx.db.get(module, "__config__")
+    } else {
+        value
+    }
+}
+
 pub fn set_config(ctx: &Context, module: &str, key: &str, value: Value) -> Result<()> {
     let (mut config, _, validators) = config_data(ctx, module)?;
     let old = config.clone();
@@ -63,8 +84,9 @@ pub fn set_config(ctx: &Context, module: &str, key: &str, value: Value) -> Resul
         serde_json::from_value::<crate::presentation::PingConfig>(config.clone())?.validate()?;
     }
     let notify = old != config && ctx.modules.lock().unwrap().package(module).is_some();
+    let namespace = config_namespace(ctx, module);
     ctx.db.transaction(|data| {
-        data.entry(module)
+        data.entry(namespace)
             .or_insert_with(|| serde_json::json!({}))
             .as_object_mut()
             .context("invalid module namespace")?
@@ -180,15 +202,15 @@ pub fn config_data(ctx: &Context, module: &str) -> Result<ConfigData> {
         .modules
         .lock()
         .unwrap()
-        .export()
+        .manifests()
         .into_iter()
-        .find(|p| p.manifest.name == module)
+        .find(|p| p.name == module)
         .context("unknown module")?;
-    let mut values = package.manifest.config.clone();
-    if let Some(saved) = ctx.db.get(module, "__config__").as_object() {
+    let mut values = package.config.clone();
+    if let Some(saved) = saved_config(ctx, module).as_object() {
         for (k, v) in saved {
             values[k] = v.clone();
         }
     }
-    Ok((values, package.manifest.config, package.manifest.validators))
+    Ok((values, package.config, package.validators))
 }

@@ -353,6 +353,12 @@ pub async fn sync(root: &Path) -> Result<()> {
     command
         .args(["build", "--locked", "--bin", "atarustia", "--target-dir"])
         .arg(&target);
+    if cfg!(feature = "python") {
+        command.args(["--features", "python"]);
+        if let Some(python) = std::env::var_os("ATARUSTIA_PYTHON").filter(|p| !p.is_empty()) {
+            command.env("PYO3_PYTHON", python);
+        }
+    }
     let (success, output, errors) = run(&mut command, root, timeout)
         .await
         .map_err(|error| anyhow::anyhow!("Cargo build did not complete (target: {}; timeout: {} seconds; configure ATARUSTIA_BUILD_TIMEOUT_SECS in the service environment): {error:#}", target.display(), timeout.as_secs()))?;
@@ -747,7 +753,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("src")).unwrap();
         std::fs::write(
             dir.path().join("Cargo.toml"),
-            "[package]\nname='atarustia'\nversion='0.0.0'\nedition='2024'\n[workspace]\n",
+            "[package]\nname='atarustia'\nversion='0.0.0'\nedition='2024'\n[features]\npython=[]\n[workspace]\n",
         )
         .unwrap();
         std::fs::write(
@@ -767,7 +773,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("src")).unwrap();
         std::fs::write(
             dir.path().join("Cargo.toml"),
-            "[package]\nname='atarustia'\nversion='0.0.0'\nedition='2024'\n[workspace]\n",
+            "[package]\nname='atarustia'\nversion='0.0.0'\nedition='2024'\n[features]\npython=[]\n[workspace]\n",
         )
         .unwrap();
         std::fs::write(

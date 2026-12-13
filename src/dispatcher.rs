@@ -122,6 +122,8 @@ pub fn resolve(
         "cfg" => "config".into(),
         "fcfg" => "fconfig".into(),
         "eval" => "e".into(),
+        "loadmod" => "lm".into(),
+        "unloadmod" => "ulm".into(),
         _ => name,
     };
     Ok((name, args))
@@ -227,6 +229,11 @@ mod tests {
     }
     #[test]
     fn aliases_and_cycles() {
+        assert_eq!(resolve("loadmod", "", &HashMap::new()).unwrap().0, "lm");
+        assert_eq!(
+            resolve("unloadmod", "Foo", &HashMap::new()).unwrap(),
+            ("ulm".into(), "Foo".into())
+        );
         let mut a = HashMap::from([("p".into(), "ping -x".into())]);
         assert_eq!(
             resolve("p", "hello", &a).unwrap(),

@@ -12,7 +12,11 @@ members = ["vendor/grammers-mtsender"]
 default-members = ["."]
 resolver = "2"
 
+[features]
+python = ["dep:pyo3"]
+
 [dependencies]
+pyo3 = { version = "=0.27.2", optional = true }
 aes-gcm = "0.10.3"
 anyhow = "1.0"
 axum = "0.8"

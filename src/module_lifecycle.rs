@@ -194,6 +194,80 @@ pub async fn approve(context: &Context, hash: &str) -> Result<()> {
     }
     Ok(())
 }
+pub(crate) async fn unload_command(ctx: &Context, args: &str) -> Result<String> {
+    use crate::output::escape;
+    let names: Vec<_> = args
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if names.is_empty() {
+        return Ok(ctx.original("loader", "no_class", &[]));
+    }
+    let catalog = crate::help::catalog(ctx);
+    let mut successes = vec![];
+    let mut failures = vec![];
+    for name in &names {
+        let escaped = escape(name);
+        let mut failure = None;
+        if catalog
+            .modules
+            .iter()
+            .any(|m| m.core && m.name.eq_ignore_ascii_case(name))
+        {
+            failure = Some(ctx.original("loader", "unload_core", std::slice::from_ref(&escaped)));
+        } else if catalog
+            .libraries
+            .iter()
+            .any(|lib| lib.eq_ignore_ascii_case(name))
+        {
+            failure = Some(ctx.original("loader", "cannot_unload_lib", &[]));
+        } else {
+            #[cfg(feature = "python")]
+            let removed = crate::python::plugins::remove(ctx, name).await?.is_some();
+            #[cfg(not(feature = "python"))]
+            let removed = false;
+            if !removed && remove(ctx, name).await.is_err() {
+                failure = Some(ctx.original("loader", "not_unloaded", &[]));
+            }
+        }
+        if let Some(reason) = failure {
+            if names.len() == 1 {
+                return Ok(reason);
+            }
+            failures.push(format!("<code>{escaped}</code> — {reason}"));
+        } else {
+            if names.len() == 1 {
+                return Ok(ctx.original(
+                    "loader",
+                    "unloaded",
+                    &[
+                        "<tg-emoji emoji-id=5784993237412351403>✅</tg-emoji>".into(),
+                        escaped,
+                    ],
+                ));
+            }
+            successes.push(format!("<code>{escaped}</code>"));
+        }
+    }
+    let mut lines = vec![];
+    for (items, key, count, list) in [
+        (successes, "modules_unloaded", "unloaded_num", "unloaded"),
+        (failures, "modules_not_unloaded", "not_unloaded", "errors"),
+    ] {
+        if !items.is_empty() {
+            lines.push(crate::original::message(
+                ctx.db.language().starts_with("en"),
+                "loader",
+                key,
+                &[],
+                &[(count, items.len().to_string()), (list, items.join(", "))],
+            ));
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
 pub async fn remove(context: &Context, name: &str) -> Result<()> {
     let _lock = context.events.lock().await;
     remove_locked(context, name).await
@@ -222,6 +296,8 @@ pub async fn clear(context: &Context) -> Result<()> {
     for package in packages {
         remove_locked(context, &package.manifest.name).await?;
     }
+    #[cfg(feature = "python")]
+    crate::python::plugins::clear_locked(context, true).await?;
     context.modules.lock().unwrap().clear()?;
     Ok(())
 }
@@ -334,6 +410,8 @@ fn prepare_config(context: &Context, package: &Package) -> Result<Value> {
 }
 pub async fn shutdown(context: &Context) {
     let _lock = context.events.lock().await;
+    #[cfg(feature = "python")]
+    let _ = crate::python::plugins::clear_locked(context, false).await;
     let packages = context.modules.lock().unwrap().export();
     for package in packages.into_iter().rev() {
         if !active(context, &package.manifest.name) {

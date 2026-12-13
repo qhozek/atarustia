@@ -40,7 +40,9 @@ fn duration(elapsed: Duration, english: bool) -> String {
     crate::original::message(english, "executor", key, &[value], &[])
 }
 
+#[derive(Clone)]
 struct Output {
+    print: Option<(String, String, String)>,
     head_title: String,
     footer: String,
     lang: &'static str,
@@ -57,7 +59,7 @@ impl Output {
             "enode" => "javascript",
             "ecpp" => "cpp",
             "ec" => "c",
-            _ => "rhai",
+            _ => "python",
         };
         let label = |key| text(english, "executor", key);
         let head = label(if command == "terminal" {
@@ -105,6 +107,7 @@ impl Output {
             + 12
             + units(&crate::emoji::parse(&footer).0);
         Self {
+            print: None,
             lang,
             head_title: head,
             footer,
@@ -130,18 +133,60 @@ impl Output {
         if format == Rich { to_rich(&html) } else { html }
     }
 
-    fn screen(&self, body: &str, format: PageFormat) -> Option<Screen> {
+    fn room(&self, format: PageFormat) -> Option<usize> {
         let room = match format {
             Rich => 32000usize.checked_sub(units(&self.render("", Rich)))?,
             Plain => 3900usize.checked_sub(self.head_units)?,
         };
-        if room < 6 {
-            return None;
+        (room >= 6).then_some(room)
+    }
+
+    fn screen(&self, body: &str, format: PageFormat) -> Option<Screen> {
+        let chunks = split(body, self.room(format)?, format)?;
+        let mut pages: Vec<_> = chunks.iter().map(|s| self.render(s, format)).collect();
+        if let Some((title, icon, stdout)) = &self.print {
+            let secondary = Output {
+                print: None,
+                title: title.clone(),
+                icon: icon.clone(),
+                ..self.clone()
+            };
+            let next = split(stdout, secondary.room(format)?, format)?;
+            // Join raw blocks before converting to Rich HTML. Conversion rewrites
+            // line breaks around <pre>, so rendered headers cannot be spliced.
+            let combined = format!(
+                "{}\n{}\n{}{}",
+                self.header,
+                block(
+                    &self.title,
+                    &self.icon,
+                    self.lang,
+                    chunks.last()?.trim_end_matches('\n')
+                ),
+                block(title, icon, self.lang, next.first()?.trim_end_matches('\n')),
+                self.footer
+            );
+            let combined = if format == Rich {
+                to_rich(&combined)
+            } else {
+                combined
+            };
+            let fits = match format {
+                Rich => units(&combined) <= 32000,
+                Plain => units(&crate::emoji::parse(&combined).0) <= 3900,
+            };
+            if fits {
+                *pages.last_mut()? = combined;
+            }
+            pages.extend(
+                next.into_iter()
+                    .skip(usize::from(fits))
+                    .map(|s| secondary.render(s, format)),
+            );
+            if pages.len() > 50 {
+                return None;
+            }
         }
-        let pages = split(body, room, format)?
-            .into_iter()
-            .map(|s| self.render(s, format))
-            .collect();
         Some(Screen {
             pages,
             html: format == Plain,
@@ -220,6 +265,16 @@ pub async fn deliver(
             .unwrap_or(false),
         elapsed,
     );
+    deliver_long(ctx, message, source, body, output).await
+}
+
+async fn deliver_long(
+    ctx: &Context,
+    message: &Message,
+    source: &str,
+    body: String,
+    output: Output,
+) -> anyhow::Result<()> {
     let bot = ctx.bot.read().await.clone();
     if let Some(bot) = bot {
         for format in [Rich, Plain] {
@@ -237,13 +292,26 @@ pub async fn deliver(
         }
     }
     let caption = format!("{}{}", output.header, output.footer);
+    let labeled = |body: &str| {
+        let mut data = format!("── {} ──\n{body}", output.title);
+        if let Some((title, _, stdout)) = &output.print {
+            data.push_str(&format!("\n\n── {title} ──\n{stdout}"));
+        }
+        data
+    };
     let (caption, data) = if units(&crate::emoji::parse(&caption).0) < 1024 {
-        (crate::emoji::input(&caption), body)
+        let data = if output.print.is_some() {
+            labeled(&body)
+        } else {
+            body
+        };
+        (crate::emoji::input(&caption), data)
     } else {
         let caption = ctx.original("translations", "too_long", &[]);
         let data = format!(
-            "── {} ──\n{source}\n\n── {} ──\n{body}",
-            output.head_title, output.title
+            "── {} ──\n{source}\n\n{}",
+            output.head_title,
+            labeled(&body)
         );
         (
             crate::emoji::input(&crate::original::emoji_html(
@@ -281,9 +349,146 @@ pub async fn deliver(
     Ok(())
 }
 
+#[cfg(feature = "python")]
+fn python_html(eval: &crate::python::Evaluation, english: bool, elapsed: Duration) -> String {
+    let label =
+        |key, args: &[String]| crate::original::message(english, "executor", key, args, &[]);
+    let mut args = vec![
+        "6021607757457660145".into(),
+        "python".into(),
+        escaped(&eval.source),
+    ];
+    let mut html = if let Some(error) = &eval.error {
+        args.extend(["error".into(), escaped(error)]);
+        label("err", &args)
+    } else {
+        let mut html = label("eval_py", &args);
+        if let Some(result) = &eval.result {
+            html.push_str(&label("eval_result", &["python".into(), escaped(result)]));
+        }
+        html
+    };
+    if !eval.stdout.is_empty() {
+        html.push_str(&label(
+            "print_outp",
+            &["python".into(), escaped(&eval.stdout)],
+        ));
+    }
+    if eval.error.is_none() {
+        html.push_str(&label("time_exec", &[duration(elapsed, english)]));
+    }
+    html
+}
+
+#[cfg(feature = "python")]
+pub(crate) async fn python(
+    ctx: &Context,
+    message: &Message,
+    eval: crate::python::Evaluation,
+    elapsed: Duration,
+) -> anyhow::Result<()> {
+    let english = ctx.db.language().starts_with("en");
+    let premium = ctx
+        .db
+        .get("RustRuntime", "premium")
+        .as_bool()
+        .unwrap_or(false);
+    // Avoid parsing an unbounded result as one Telegram message.
+    if [&eval.source, &eval.stdout]
+        .into_iter()
+        .chain(eval.result.iter())
+        .chain(eval.error.iter())
+        .all(|part| part.len() <= 4 * 4096)
+    {
+        let html = python_html(&eval, english, elapsed);
+        let normalized = crate::original::emoji_html(&html, premium);
+        if units(&crate::emoji::parse(&normalized).0) <= 4096 {
+            message
+                .edit(crate::emoji::input(&normalized).link_preview(false))
+                .await?;
+            return Ok(());
+        }
+    }
+    let (output, body) = python_pages(&eval, english, premium, elapsed);
+    deliver_long(ctx, message, &eval.source, body, output).await
+}
+
+#[cfg(feature = "python")]
+fn python_pages(
+    eval: &crate::python::Evaluation,
+    english: bool,
+    premium: bool,
+    elapsed: Duration,
+) -> (Output, String) {
+    let mut output = Output::new("e", &eval.source, english, premium, elapsed);
+    let icon = |id: &str, alt: &str| {
+        if premium {
+            format!("<tg-emoji emoji-id=\"{id}\">{alt}</tg-emoji>")
+        } else {
+            alt.into()
+        }
+    };
+    let print = text(english, "executor", "r_print");
+    let print_icon = icon("6026306644953012956", "🔣");
+    if eval.error.is_some() {
+        output.title = text(english, "executor", "r_error");
+        output.icon = icon("6028583295447472629", "🛑");
+        output.footer.clear();
+    }
+    let body = if let Some(value) = eval.error.as_ref().or(eval.result.as_ref()) {
+        if !eval.stdout.is_empty() {
+            output.print = Some((print, print_icon, eval.stdout.clone()));
+        }
+        value.clone()
+    } else {
+        output.title = print;
+        output.icon = print_icon;
+        eval.stdout.clone()
+    };
+    (output, body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
+    #[test]
+    fn python_blocks_escape_code_and_keep_print_separate() {
+        let mut eval = crate::python::Evaluation {
+            source: "print('<&>')\n42".into(),
+            result: Some("42".into()),
+            stdout: "<&>\n".into(),
+            error: None,
+        };
+        let time = Duration::from_millis(37);
+        let html = python_html(&eval, false, time);
+        assert!(html.contains("Результат") && html.contains("Print") && html.contains("37 мс"));
+        assert_eq!(html.matches("&lt;&amp;&gt;").count(), 2);
+        for premium in [true, false] {
+            for format in [Rich, Plain] {
+                let (out, body) = python_pages(&eval, true, premium, time);
+                let screen = out.screen(&body, format).unwrap();
+                assert_eq!(screen.pages.len(), 1);
+                let page = &screen.pages[0];
+                assert_eq!(page.matches("language-python").count(), 3);
+                assert_eq!(page.matches("37 ms").count(), 1);
+                assert_eq!(page.contains("<tg-emoji"), premium);
+            }
+        }
+        eval.result = None;
+        assert!(!python_html(&eval, false, time).contains("Результат"));
+        eval.error = Some("ValueError: <test>".to_string());
+        eval.stdout = "😀abc\n".repeat(8000);
+        let html = python_html(&eval, false, time);
+        assert!(html.contains("ValueError: &lt;test&gt;") && !html.contains("37 мс"));
+        for format in [Rich, Plain] {
+            let (out, body) = python_pages(&eval, true, false, time);
+            let screen = out.screen(&body, format).unwrap();
+            assert!(screen.pages.len() > 1);
+            assert_eq!(screen.pages.join("").matches("😀abc").count(), 8000);
+        }
+    }
+
     #[test]
     fn original_duration_and_large_header() {
         for (us, expected) in [

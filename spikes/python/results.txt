@@ -1,0 +1,25 @@
+run=1
+linux-x86_64 3.12.13 orjson 3.11.7
+roundtrip_ns n=1000 p50=139059 p95=187986 p99=213480
+init_us=7663 shutdown_us=10139
+run=2
+linux-x86_64 3.12.13 orjson 3.11.7
+roundtrip_ns n=1000 p50=136022 p95=190769 p99=246443
+init_us=7775 shutdown_us=9981
+run=3
+linux-x86_64 3.12.13 orjson 3.11.7
+roundtrip_ns n=1000 p50=137392 p95=193098 p99=298743
+init_us=6846 shutdown_us=11402
+
+run=1
+win-amd64 3.14.7 orjson 3.11.7
+roundtrip_ns n=1000 p50=113900 p95=143100 p99=201300
+init_us=10986 shutdown_us=8977
+run=2
+win-amd64 3.14.7 orjson 3.11.7
+roundtrip_ns n=1000 p50=110200 p95=134900 p99=159800
+init_us=10487 shutdown_us=8628
+run=3
+win-amd64 3.14.7 orjson 3.11.7
+roundtrip_ns n=1000 p50=110800 p95=137000 p99=154300
+init_us=10802 shutdown_us=10154

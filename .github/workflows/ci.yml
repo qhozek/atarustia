@@ -17,3 +17,36 @@ jobs:
       - run: cargo test --locked --all-targets
       - run: cargo test --locked -p grammers-mtsender --features proxy --lib mtproxy::tests
       - run: cargo test --locked -p grammers-mtsender --features proxy --lib update_backlog_tests
+  python-bridge:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.12"
+            interpreter: .venv/bin/python
+          - os: windows-latest
+            python: "3.14"
+            interpreter: .venv/Scripts/python.exe
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: spikes/python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: cargo fmt --all -- --check
+      - run: python -m venv .venv
+      - run: ./${{ matrix.interpreter }} -m pip install --only-binary=:all: -r requirements.txt
+      - run: ./${{ matrix.interpreter }} check.py
+      - run: cargo fetch --locked --manifest-path ../../Cargo.toml
+      - run: ./${{ matrix.interpreter }} -m pip install -r ../../scripts/python-tl-requirements.txt
+      - run: ./${{ matrix.interpreter }} ../../scripts/prepare_python_tl.py
+      - run: ./${{ matrix.interpreter }} ../../scripts/test_python_telegram.py
+      - run: cargo test --locked --features python --lib python_
+        working-directory: .
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/spikes/python/${{ matrix.interpreter }}
+          ATARUSTIA_PYTHON: ${{ github.workspace }}/spikes/python/${{ matrix.interpreter }}

@@ -1,0 +1,3 @@
+meval==2.5
+packaging>=24
+ataraxia-tl @ git+https://git.break.wtf/xenside/ataraxia-tl.git@30c4fbf0cb064f6599c666063cd17294d3468062

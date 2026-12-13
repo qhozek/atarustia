@@ -309,6 +309,8 @@ pub async fn run_with_modules(
             logs.add_secret(secret.clone());
         }
         let context = Arc::new(Context {
+            #[cfg(feature = "python")]
+            peer_cache: connection.handle.session.clone(),
             client: connection.client.clone(),
             db,
             modules: Mutex::new(modules),
@@ -321,7 +323,7 @@ pub async fn run_with_modules(
             web: web.clone(),
             secrets,
             rate: Mutex::new(Default::default()),
-            seen: Mutex::new(Default::default()),
+            seen: Default::default(),
             logs: logs.clone(),
             access: Default::default(),
             events: Default::default(),
@@ -484,6 +486,8 @@ async fn account_loop(mut connection: Connection, context: Arc<Context>) -> Resu
     }
     let mut scheduler = crate::scheduler::Scheduler::default();
     crate::module_lifecycle::startup(&context).await;
+    #[cfg(feature = "python")]
+    crate::python::plugins::startup(&context).await;
     let run_result = async {
     loop {
         tokio::select! {
@@ -512,6 +516,8 @@ async fn account_loop(mut connection: Connection, context: Arc<Context>) -> Resu
                     let mut event=crate::modules::Event{text:m.text().into(),chat:m.peer_id().bot_api_dialog_id_unchecked(),sender:m.sender_id().filter(|s|s.kind()==grammers_session::types::PeerKind::User).map(|s|s.bare_id_unchecked()),outgoing:m.outgoing(),command:matches!(crate::dispatcher::parse(m.text(),&ctx.db.prefix(),ctx.username.as_deref(),m.outgoing()),crate::dispatcher::Parsed::Command{..}),edited,id:m.id(),kind:"message".into(),data:serde_json::to_value(&converted).unwrap_or_default(),..Default::default()};
                     event.enrich_from_botapi(&converted);
                     if let Err(e)=ctx.handle_event(event).await{tracing::warn!(error=%e,"watcher failed");}
+                    #[cfg(feature = "python")]
+                    crate::python::plugins::watch(&ctx, &m, edited).await;
                     if let Err(e)=ctx.handle(m,edited).await {tracing::warn!(error=%crate::output::censor(e.to_string(),&ctx.secrets),"dispatch failed");}
                 }).await;}
             },

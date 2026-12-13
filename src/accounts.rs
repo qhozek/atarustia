@@ -862,6 +862,8 @@ mod tests {
         };
         let connection = Connection::temporary(&credentials, key, None).unwrap();
         let ctx = Context {
+            #[cfg(feature = "python")]
+            peer_cache: connection.handle.session.clone(),
             client: connection.client.clone(),
             db: Arc::new(crate::database::Database::open(root.path(), 1).unwrap()),
             modules: Mutex::new(crate::modules::Registry::load(root.path(), 1).unwrap()),

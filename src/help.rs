@@ -228,8 +228,7 @@ pub fn catalog(ctx: &Context) -> Catalog {
     for module in &mut catalog.modules {
         module.commands.sort_by(|a, b| a.name.cmp(&b.name));
     }
-    for package in ctx.modules.lock().unwrap().export() {
-        let manifest = package.manifest;
+    for manifest in ctx.modules.lock().unwrap().manifests() {
         catalog.libraries.extend(manifest.libraries.keys().cloned());
         catalog.modules.push(Module {
             name: manifest.name.clone(),
@@ -1304,6 +1303,10 @@ pub async fn send(ctx: &Context, message: &Message, args: &str) -> Result<()> {
         .bare_id_unchecked();
     let state = State::parse(args)?;
     let screen = build(ctx, user, Some(message), &state).await?;
+    deliver(ctx, message, screen).await
+}
+
+pub(crate) async fn deliver(ctx: &Context, message: &Message, screen: Screen) -> Result<()> {
     if let Some(bot) = ctx.bot.read().await.clone() {
         bot.form(ctx, message, screen.clone())
             .await

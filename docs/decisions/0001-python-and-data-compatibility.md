@@ -1,7 +1,7 @@
 # ADR-0001: Rust-ядро, Python-расширения и двусторонние данные
 
 Статус решения: **принято пользователем в P0.2**.
-Статус реализации: **Python bridge ещё не реализован; данные — частичный импорт, не двусторонняя поддержка**.
+Статус реализации: **[Python для .e](../PYTHON.md) подключён частично, загрузка .py и часть API доступны через .lm. Для данных есть частичный импорт.**
 Эталон: Ataraxia `122c2692391b1bfc40456270b7ff998c2ee10af8`.
 
 ## Основание
@@ -30,8 +30,7 @@ CPython не используется как backend встроенных Rust-�
 ## 2. Целевая интеграция
 
 Базовый дизайн: встроенный **CPython через PyO3**, Python version pin и поддерживаемые платформы
-определяются после отдельного integration spike. PyO3 сейчас в Cargo не добавляется: нужна проверка
-Linux/Windows linking, wheels/venv и async bridge до принятия конкретной версии зависимости.
+определяются после отдельного integration spike. После проверки [прототипа](../../spikes/python/README.md) PyO3 0.27.2 добавлен как необязательная зависимость.
 
 - Python interpreter живёт в процессе Rust; eval и module imports не выполняются непосредственно
   на Tokio event-loop worker. Нужен явный execution context и контролируемый GIL.
@@ -60,7 +59,7 @@ Linux/Windows linking, wheels/venv и async bridge до принятия кон�
 
 1. `.e`: Python expressions/statements, `await`, reply fallback, independent print capture,
    ошибки/tracebacks/redaction, original scope (`client`, `message`, `reply`, `db`, `lookup`, TL),
-   output blocks/pages/file. Старый Rhai `.e` остаётся известным пробелом до этого этапа.
+   output blocks/pages/file. Контекст и формат ошибок пока отличаются от оригинала.
 2. Loader: `.lm/.dlm` настоящих `.py`; pinned source/URL, metadata, requirements, install/update
    confirmation, восстановление старой ревизии, core overwrite protection и ошибки загрузки.
 3. Module/Library: registration/config/ready/unload/on_dlmod, watchers/raw/bot/inline/guest,

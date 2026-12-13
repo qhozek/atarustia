@@ -1272,13 +1272,13 @@ pub fn modules(ctx: &crate::commands::Context) -> Result<Vec<Module>> {
             folders: BTreeMap::new(),
         });
     }
-    for package in ctx.modules.lock().unwrap().export() {
-        let m = package.manifest;
+    let manifests = ctx.modules.lock().unwrap().manifests();
+    for m in manifests {
         if !m.config.as_object().is_some_and(|o| !o.is_empty()) {
             continue;
         }
         let mut values = m.config.clone();
-        if let Some(saved) = ctx.db.get(&m.name, "__config__").as_object() {
+        if let Some(saved) = crate::screens::saved_config(ctx, &m.name).as_object() {
             for (k, v) in saved {
                 values[k] = v.clone();
             }

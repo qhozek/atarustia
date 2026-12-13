@@ -61,13 +61,10 @@ pub const BUILTINS: &[(&str, &str)] = &[
         "<модуль> <параметр> <значение> — изменить конфигурацию",
     ),
     ("dlm", "<https-url> — скачать пакет для проверки"),
-    ("lm", "в ответ на JSON-пакет — подготовить модуль"),
+    ("lm", "файл модуля или ответ на него"),
     ("ulm", "<module> — удалить модуль"),
     ("ml", "<module> — отправить исходники"),
-    (
-        "e",
-        "<Rhai expression> — вычислить выражение без доступа к ОС",
-    ),
+    ("e", "<Python> — выполнить код Python"),
     ("terminal", "<shell> — команда ОС (нужен --allow-shell)"),
     ("terminate", "в ответ на команду — остановить выполнение"),
     ("ec", "<C source> — gcc"),
@@ -104,6 +101,8 @@ pub fn is_builtin(name: &str) -> bool {
         .any(|(n, _)| *n == name)
 }
 pub struct Context {
+    #[cfg(feature = "python")]
+    pub peer_cache: Arc<grammers_session::storages::ErasedSession>,
     pub client: Client,
     pub db: Arc<Database>,
     pub modules: Mutex<Registry>,
@@ -117,7 +116,7 @@ pub struct Context {
     pub secrets: Vec<String>,
     pub rate: Mutex<crate::dispatcher::RateLimit>,
     pub semaphore: Arc<tokio::sync::Semaphore>,
-    pub seen: Mutex<crate::dispatcher::Seen>,
+    pub seen: Arc<Mutex<crate::dispatcher::Seen>>,
     pub logs: crate::logs::LogBuffer,
     pub access: crate::access::AccessCache,
     pub events: tokio::sync::Mutex<()>,
@@ -255,11 +254,10 @@ impl Context {
         let aliases: HashMap<String, String> =
             serde_json::from_value(self.db.get("Settings", "aliases")).unwrap_or_default();
         let (name, args) = crate::dispatcher::resolve(&name, &args, &aliases)?;
-        let (name, args) = if !is_builtin(&name)
-            && self.modules.lock().unwrap().command(&name).is_none()
+        let (name, args) = if !is_builtin(&name) && !self.modules.lock().unwrap().has_command(&name)
         {
             let switched = crate::dispatcher::switch_layout(&name);
-            if is_builtin(&switched) || self.modules.lock().unwrap().command(&switched).is_some() {
+            if is_builtin(&switched) || self.modules.lock().unwrap().has_command(&switched) {
                 (switched, args)
             } else {
                 (name, args)
@@ -278,8 +276,9 @@ impl Context {
             (args, None)
         };
         let module = self.modules.lock().expect("modules lock").command(&name);
+        let python_module = self.modules.lock().unwrap().python_module(&name);
         let native = self.native.command(&name);
-        if !is_builtin(&name) && module.is_none() && native.is_none() {
+        if !is_builtin(&name) && module.is_none() && native.is_none() && python_module.is_none() {
             return Ok(());
         }
         let user = message
@@ -296,6 +295,8 @@ impl Context {
                     .unwrap_or_else(|| serde_json::to_value(c.permission).unwrap()),
             )
             .unwrap_or(Permission::Owner)
+        } else if let Some((_, default, _)) = &python_module {
+            self.permission_with_default(&name, *default)
         } else {
             native
                 .as_ref()
@@ -305,7 +306,8 @@ impl Context {
         let module_name = module
             .as_ref()
             .map(|(p, _)| p.manifest.name.as_str())
-            .or_else(|| native.as_ref().map(|(m, _)| m.name()));
+            .or_else(|| native.as_ref().map(|(m, _)| m.name()))
+            .or_else(|| python_module.as_ref().map(|(name, _, _)| name.as_str()));
         if !self
             .access
             .check(
@@ -341,86 +343,115 @@ impl Context {
         {
             return Ok(());
         }
-        let result =
-            if let Some((native, _)) = native {
-                match native
-                    .command(&self.services(), &message, &name, &args)
-                    .await
-                {
-                    Ok(crate::sdk::Response::Text(text)) => Ok(Some(text)),
-                    Ok(crate::sdk::Response::None) => Ok(None),
-                    Err(e) => Err(e),
-                    Ok(crate::sdk::Response::Screen(screen)) => {
-                        let screen = *screen;
-                        let fallback = screen.text.clone();
-                        if let Some(bot) = self.bot.read().await.clone() {
-                            match bot.form(self, &message, screen).await {
-                                Ok(()) => Ok(None),
-                                Err(_) => Ok(Some(fallback)),
-                            }
-                        } else {
-                            Ok(Some(fallback))
+        let python_command = name == "e";
+        if (python_command
+            || python_module
+                .as_ref()
+                .is_some_and(|(_, default, _)| default.bits() == Permission::OWNER))
+            && (!message.outgoing() || user != Some(self.owner))
+        {
+            return Ok(());
+        }
+        let result = if let Some((native, _)) = native {
+            match native
+                .command(&self.services(), &message, &name, &args)
+                .await
+            {
+                Ok(crate::sdk::Response::Text(text)) => Ok(Some(text)),
+                Ok(crate::sdk::Response::None) => Ok(None),
+                Err(e) => Err(e),
+                Ok(crate::sdk::Response::Screen(screen)) => {
+                    let screen = *screen;
+                    let fallback = screen.text.clone();
+                    if let Some(bot) = self.bot.read().await.clone() {
+                        match bot.form(self, &message, screen).await {
+                            Ok(()) => Ok(None),
+                            Err(_) => Ok(Some(fallback)),
                         }
+                    } else {
+                        Ok(Some(fallback))
                     }
                 }
-            } else if let Some((package, _)) = module {
-                let _serial = self.events.lock().await;
-                let module_name = package.manifest.name.clone();
-                ensure!(
-                    crate::module_lifecycle::active(self, &module_name),
-                    "module is suspended"
-                );
-                ensure!(
-                    self.modules
-                        .lock()
-                        .unwrap()
-                        .package(&module_name)
-                        .is_some_and(|p| p.revision() == package.revision()),
-                    "module revision changed"
-                );
-                match crate::module_host::run_command(
-                    self,
-                    package,
-                    name,
-                    args,
-                    crate::module_host::Mode {
-                        chat: Some(chat),
-                        message_id: Some(message.id()),
-                        preview: false,
-                    },
-                )
-                .await
+            }
+        } else if let Some((package, _)) = module {
+            let _serial = self.events.lock().await;
+            let module_name = package.manifest.name.clone();
+            ensure!(
+                crate::module_lifecycle::active(self, &module_name),
+                "module is suspended"
+            );
+            ensure!(
+                self.modules
+                    .lock()
+                    .unwrap()
+                    .package(&module_name)
+                    .is_some_and(|p| p.revision() == package.revision()),
+                "module revision changed"
+            );
+            match crate::module_host::run_command(
+                self,
+                package,
+                name,
+                args,
+                crate::module_host::Mode {
+                    chat: Some(chat),
+                    message_id: Some(message.id()),
+                    preview: false,
+                },
+            )
+            .await
+            {
+                Err(e) => Err(e),
+                Ok(effect) => {
+                    let output = crate::module_effects::Plan::new(&module_name, effect)?.commit(
+                        self,
+                        &module_name,
+                        false,
+                    )?;
+                    crate::module_effects::message(self, &module_name, output, &message).await
+                }
+            }
+        } else {
+            let started = std::time::Instant::now();
+            let result = if python_command || python_module.is_some() {
+                #[cfg(feature = "python")]
                 {
-                    Err(e) => Err(e),
-                    Ok(effect) => {
-                        let output = crate::module_effects::Plan::new(&module_name, effect)?
-                            .commit(self, &module_name, false)?;
-                        crate::module_effects::message(self, &module_name, output, &message).await
+                    if let Some((module, _, revision)) = python_module {
+                        crate::python::plugins::command(self, &message, &module, &name, revision)
+                            .await
+                    } else {
+                        crate::python::command(self, &message, &args, grep.as_ref()).await
                     }
+                }
+                #[cfg(not(feature = "python"))]
+                {
+                    Err(anyhow::anyhow!(
+                        "Python disabled. Build with --features python and configure ATARUSTIA_PYTHON."
+                    ))
                 }
             } else {
-                let started = std::time::Instant::now();
-                let result = self.execute(&message, &name, &args).await;
-                if grep.is_none()
-                    && matches!(name.as_str(), "e" | "ec" | "ecpp" | "enode" | "terminal")
-                    && let Ok(Some(body)) = result
-                {
-                    let redact = |value| {
-                        self.logs
-                            .redact(crate::output::censor(value, &self.secrets))
-                    };
-                    return crate::executor_output::deliver(
-                        self,
-                        &message,
-                        &name,
-                        &redact(args),
-                        redact(body),
-                        started.elapsed(),
-                    )
-                    .await;
-                }
-                result
+                self.execute(&message, &name, &args).await
             };
+            if grep.is_none()
+                && matches!(name.as_str(), "ec" | "ecpp" | "enode" | "terminal")
+                && let Ok(Some(body)) = result
+            {
+                let redact = |value| {
+                    self.logs
+                        .redact(crate::output::censor(value, &self.secrets))
+                };
+                return crate::executor_output::deliver(
+                    self,
+                    &message,
+                    &name,
+                    &redact(args),
+                    redact(body),
+                    started.elapsed(),
+                )
+                .await;
+            }
+            result
+        };
         match result {
             Ok(Some(text)) => {
                 let text = if let Some(grep) = &grep {
@@ -460,7 +491,11 @@ impl Context {
                 tracing::warn!(command=%message.id(),"command failed");
                 let mut text = format!(
                     "<tg-emoji emoji-id=5877477244938489129>🚫</tg-emoji><b> Call</b> <code>{}</code><b> failed!</b>",
-                    crate::output::escape(message.text())
+                    if python_command {
+                        crate::output::escape(&format!("{prefix}e"))
+                    } else {
+                        crate::output::escape(message.text())
+                    }
                 );
                 if self
                     .db
@@ -495,6 +530,21 @@ impl Context {
         }
         Ok(())
     }
+    pub(crate) async fn open_settings(&self, m: &Message, name: &str, args: &str) -> Result<()> {
+        let screen = if name == "settings" {
+            crate::config_ui::settings(self)
+        } else {
+            crate::screens::config(self, args)?
+        };
+        if let Some(bot) = self.bot.read().await.clone() {
+            bot.form(self, m, screen).await?;
+        } else {
+            self.answer_html(m, &crate::control_ui::unavailable(&self.db))
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn execute(&self, m: &Message, name: &str, args: &str) -> Result<Option<String>> {
         if crate::control_ui::open(self, m, name, args).await? {
             return Ok(None);
@@ -519,17 +569,7 @@ impl Context {
             return Ok(None);
         }
         if matches!(name, "config" | "settings") {
-            let screen = if name == "settings" {
-                crate::config_ui::settings(self)
-            } else {
-                crate::screens::config(self, args)?
-            };
-            if let Some(bot) = self.bot.read().await.clone() {
-                bot.form(self, m, screen).await?;
-            } else {
-                self.answer_html(m, &crate::control_ui::unavailable(&self.db))
-                    .await?;
-            }
+            self.open_settings(m, name, args).await?;
             return Ok(None);
         }
         if crate::preferences::COMMANDS.iter().any(|(n, _)| *n == name) {
@@ -866,8 +906,7 @@ impl Context {
                 a.insert(alias.clone(), target);
                 let (resolved, _) = crate::dispatcher::resolve(&alias, "", &a)?;
                 ensure!(
-                    is_builtin(&resolved)
-                        || self.modules.lock().unwrap().command(&resolved).is_some(),
+                    is_builtin(&resolved) || self.modules.lock().unwrap().has_command(&resolved),
                     "unknown target command"
                 );
                 self.db
@@ -932,9 +971,53 @@ impl Context {
                 self.tr("module_installed", &[])
             }
             "lm" => {
-                let bytes = self.reply_bytes(m, 512 * 1024).await?;
-                let mut p: crate::modules::Package = serde_json::from_slice(&bytes)
-                    .context("expected a .module.json package, not Python")?;
+                use grammers_client::media::Media;
+                let file = match m.media() {
+                    Some(Media::Document(doc)) => Some(doc),
+                    _ => match m.get_reply().await?.and_then(|r| r.media()) {
+                        Some(Media::Document(doc)) => Some(doc),
+                        _ => None,
+                    },
+                };
+                let Some(doc) = file else {
+                    self.answer_html(m, &self.original("loader", "provide_module", &[]))
+                        .await?;
+                    return Ok(None);
+                };
+                let python = doc
+                    .name()
+                    .is_some_and(|s| s.to_ascii_lowercase().ends_with(".py"));
+                let limit = if python { 5 * 1024 * 1024 } else { 512 * 1024 };
+                if python {
+                    ensure!(
+                        m.outgoing()
+                            && m.sender_id().is_some_and(|id| id.kind()
+                                == grammers_session::types::PeerKind::User
+                                && id.bare_id_unchecked() == self.owner),
+                        "Python requires the account owner"
+                    );
+                    if doc.size().is_some_and(|n| n > limit) {
+                        self.answer_html(m, &self.original("loader", "source_too_big", &[]))
+                            .await?;
+                        return Ok(None);
+                    }
+                    self.answer_html(m, &self.original("loader", "loading_module_via_file", &[]))
+                        .await?;
+                }
+                let bytes = self.media_bytes(Media::Document(doc), limit).await?;
+                if python {
+                    #[cfg(feature = "python")]
+                    {
+                        crate::python::plugins::load(self, m, &bytes).await?;
+                        return Ok(None);
+                    }
+                    #[cfg(not(feature = "python"))]
+                    bail!(
+                        "Python disabled. Build with --features python and configure ATARUSTIA_PYTHON."
+                    );
+                }
+                let mut p: crate::modules::Package =
+                    serde_json::from_slice(&bytes).context("expected .py or .module.json")?;
                 crate::modules::resolve_packurl(&mut p).await?;
                 self.check_scope(&p.manifest.scope).await?;
                 let hash = self.modules.lock().unwrap().stage(p)?;
@@ -956,10 +1039,20 @@ impl Context {
                 self.tr("module_installed", &[])
             }
             "ulm" => {
-                crate::module_lifecycle::remove(self, args).await?;
-                self.tr("module_removed", &[])
+                let text = crate::module_lifecycle::unload_command(self, args).await?;
+                self.answer_html(m, &text).await?;
+                return Ok(None);
             }
             "ml" => {
+                if args.is_empty() {
+                    self.answer_html(m, &self.original("loader", "args", &[]))
+                        .await?;
+                    return Ok(None);
+                }
+                #[cfg(feature = "python")]
+                if crate::python::plugins::send_source(self, m, args).await? {
+                    return Ok(None);
+                }
                 let p = self
                     .modules
                     .lock()
@@ -977,10 +1070,6 @@ impl Context {
                 )
                 .await?;
                 return Ok(None);
-            }
-            "e" => {
-                let source = args.to_owned();
-                tokio::task::spawn_blocking(move || crate::modules::evaluate(&source)).await??
             }
             "terminal" | "ec" | "ecpp" | "enode" => {
                 ensure!(
@@ -1249,6 +1338,17 @@ impl Context {
     async fn reply_bytes(&self, m: &Message, limit: usize) -> Result<Vec<u8>> {
         let reply = m.get_reply().await?.context("reply to a file")?;
         let media = reply.media().context("reply has no file")?;
+        self.media_bytes(media, limit).await
+    }
+    async fn media_bytes(
+        &self,
+        media: grammers_client::media::Media,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        ensure!(
+            media.size().is_none_or(|size| size <= limit),
+            "file too large"
+        );
         let mut download = self.client.iter_download(&media);
         let mut bytes = Vec::new();
         while let Some(chunk) =

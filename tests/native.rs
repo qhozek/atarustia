@@ -378,6 +378,8 @@ impl Fixture {
         let connection = Connection::open(dir.path(), "test", &c, key).unwrap();
         let db = Arc::new(Database::open(dir.path(), 1).unwrap());
         let ctx = Arc::new(Context {
+            #[cfg(feature = "python")]
+            peer_cache: connection.handle.session.clone(),
             client: connection.client.clone(),
             db,
             modules: Mutex::new(Registry::load(dir.path(), 1).unwrap()),

@@ -1,6 +1,6 @@
 # Ограничения
 
-- Внешние Python-модули не выполняются. Доступны Rust SDK и пакеты JSON/Rhai.
+- [Внешние Python-модули](PYTHON.md) загружаются из файлов в сборке с Python. Поддержка API частичная. Доступны Rust SDK и пакеты JSON/Rhai.
 - Rhai поддерживает capability-checked HTTP/Telegram host calls с async I/O; произвольный raw RPC,
   локальные файлы и большие media transfers доступны только доверенному native SDK.
   Lifecycle hooks (install/ready/unload/config_change), suspension и общий Effect pipeline реализованы;
@@ -13,7 +13,7 @@
   и предварительного upload bytes. Guest hydration и document thumbnails неполны.
 - Не все новые layer-specific payloads представлены объектами. Passport credentials намеренно не копируются в JSON.
 - Импорт SQLite поддерживает v6–v8; старые/нестандартные схемы и WAL без checkpoint отклоняются. Legacy file ID v2 нет.
-- `.e` выполняет Rhai. `.addacc` использует inline login с in-memory попытками; live-приёмка
+- [`.e`](PYTHON.md) использует CPython при включённой функции `python`. Контекст Telegram частичный. `.addacc` использует inline login с in-memory попытками; live-приёмка
   phone/code/2FA/chosen-result пока не выполнена. Legacy SUDO/SUPPORT не поддерживаются.
 
 MTProxy classic/dd/ee, rich messages и media/DC операции имеют локальные тесты. Авторизация на реальном аккаунте,

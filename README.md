@@ -3,8 +3,8 @@
 Порт [Ataraxia](https://git.break.wtf/xenside/ataraxia) на Rust. Команды можно отправлять прямо в чатах Telegram
 со своего аккаунта. За меню и кнопки отвечает отдельный inline-бот.
 
-Если переходишь с Ataraxia, учти два отличия. Команда `.e` выполняет код на Rhai,
-а `.lm` и `.dlm` принимают модули в формате `.module.json`. Python-модули пока не работают.
+Для `.e` и `.eval` можно [включить Python](docs/PYTHON.md). В обычной сборке эти команды отключены.
+Команды `.lm` и `.dlm` принимают пакеты `.module.json`. С поддержкой Python через `.lm` или `.loadmod` можно загрузить и файл `.py`.
 
 ## Установка
 
@@ -79,7 +79,13 @@ cargo run --locked
 
 ### Свои модули
 
-Для первого модуля посмотри [hello.module.json](examples/hello.module.json).
+Для проверки Python отправь [PyEcho.py](examples/PyEcho.py) в «Избранное» и ответь на файл
+командой `.loadmod`. Затем попробуй `.pyecho Привет` и `.echocfg`.
+[Установка и ограничения](docs/PYTHON.md). Загружай только проверенные файлы.
+Модуль и его библиотеки получают права процесса. Зависимости из `# requires:` устанавливаются в venv бота.
+Проверь декораторы команд. Например, `@loader.pm` разрешает вызов в личных сообщениях другим пользователям.
+
+Для первого JSON-модуля посмотри [hello.module.json](examples/hello.module.json).
 Отправь файл в «Избранное» и ответь на него командой `.lm`.
 Затем отправь `.hello Rust`. В ответ должно прийти `Hello, Rust!`.
 
@@ -188,6 +194,6 @@ cargo test --locked --all-targets
 cargo test --locked -p grammers-mtsender --features proxy --lib mtproxy::tests
 ```
 
-[Архитектура](docs/ARCHITECTURE.md) · [Поддержка Python](docs/decisions/0001-python-and-data-compatibility.md) · [Bot API](docs/BOT_FACADE.md) · [Проверки](docs/VERIFICATION.md)
+[Архитектура](docs/ARCHITECTURE.md) · [Поддержка Python](docs/PYTHON.md) · [Bot API](docs/BOT_FACADE.md) · [Проверки](docs/VERIFICATION.md)
 
 [AGPL-3.0-only](LICENSE) · [Авторы и лицензии зависимостей](NOTICE)
