@@ -403,6 +403,7 @@ fn short(text: &str, max: usize) -> String {
     let mut chars = text.chars();
     let mut result = chars.by_ref().take(max).collect::<String>();
     if chars.next().is_some() {
+        result.pop();
         result.push('…');
     }
     result
@@ -580,7 +581,6 @@ fn pager(state: &State, page: usize, pages: usize, card: bool) -> Vec<Key> {
     if pages <= 1 {
         return vec![];
     }
-    let mut keys = vec![];
     let state_at = |p| {
         if card {
             State {
@@ -594,14 +594,24 @@ fn pager(state: &State, page: usize, pages: usize, card: bool) -> Vec<Key> {
             }
         }
     };
-    if page > 0 {
-        keys.push(nav("‹", state_at(page - 1)));
-    }
-    keys.push(nav(format!("{} / {}", page + 1, pages), state_at(page)));
-    if page + 1 < pages {
-        keys.push(nav("›", state_at(page + 1)));
-    }
-    keys
+    let label = |text: String| Key {
+        text,
+        action: Some(Action::Disabled),
+        url: None,
+    };
+    vec![
+        if page > 0 {
+            nav("‹", state_at(page - 1))
+        } else {
+            label("·".into())
+        },
+        label(format!("{} / {}", page + 1, pages)),
+        if page + 1 < pages {
+            nav("›", state_at(page + 1))
+        } else {
+            label("·".into())
+        },
+    ]
 }
 fn entry(canvas: &mut Canvas, module: &Module, state: &State, ui: Ui) -> (String, String) {
     let target = State {
@@ -616,22 +626,21 @@ fn entry(canvas: &mut Canvas, module: &Module, state: &State, ui: Ui) -> (String
         .iter()
         .map(|c| usize::from(c.text_allowed) + usize::from(c.inline))
         .sum::<usize>();
-    let count = if count == 0 {
-        ui.text("no_commands_badge", &[])
+    let (count, style) = if count == 0 {
+        (ui.text("no_commands_badge", &[]), "")
     } else {
-        count.to_string()
+        (count.to_string(), " style=\"primary\"")
     };
-    let summary = escape(&short(module.description.lines().next().unwrap_or(""), 48));
+    let summary = short(module.description.trim().lines().next().unwrap_or(""), 48);
+    let summary = if summary.is_empty() {
+        String::new()
+    } else {
+        format!(" <i>{}</i>", escape(&summary))
+    };
     let icon = icon(if module.core { "core" } else { "module" }, ui.premium);
     (
-        format!(
-            "{icon} {tap} {} <i>{summary}</i>",
-            badge(&count, " style=\"primary\"")
-        ),
-        format!(
-            "{icon} <b>{}</b> · {count} <i>{summary}</i>",
-            escape(&module.name)
-        ),
+        format!("{icon} {tap} {}{summary}", badge(&count, style)),
+        format!("{icon} <b>{}</b> · {count}{summary}", escape(&module.name)),
     )
 }
 #[allow(clippy::too_many_arguments)] // Pure renderer; identity, permission result and presentation are explicit.
@@ -696,7 +705,8 @@ fn render_inner(
         .copied()
         .filter(|m| !m.core)
         .collect::<Vec<_>>();
-    let pages = external.len().div_ceil(PAGE_SIZE).max(1);
+    let external_total = external.len();
+    let pages = external_total.div_ceil(PAGE_SIZE).max(1);
     let page = state.page.min(pages - 1);
     let mut state = state.clone();
     state.page = page;
@@ -744,9 +754,9 @@ fn render_inner(
         let line = format!("<i>{}</i>", ui.text("restricted", &[]));
         c.add(line.clone(), line);
     }
-    for (modules, title, open) in [
-        (&core, "builtin_section", external.is_empty()),
-        (&external, "external_section", true),
+    for (modules, title, total, open) in [
+        (&core, "builtin_section", core.len(), external.is_empty()),
+        (&external, "external_section", external_total, true),
     ] {
         if modules.is_empty() {
             continue;
@@ -769,7 +779,7 @@ fn render_inner(
                 ui.premium
             ),
             ui.text(title, &[]),
-            modules.len()
+            total
         );
         c.add(
             details(&title, &rich.join("<br>"), open),
@@ -777,7 +787,8 @@ fn render_inner(
         );
     }
     if entries.is_empty() {
-        c.add(ui.text("nothing", &[]), ui.text("nothing", &[]));
+        let line = format!("<i>{}</i>", escape(&ui.text("nothing", &[])));
+        c.add(line.clone(), line);
     }
     let nav = pager(&state, page, pages, false);
     let mut rows = vec![];
@@ -803,12 +814,22 @@ fn hidden(catalog: &Catalog, state: &State, ui: Ui, prefix: &str, owner: bool) -
         ui.text("hidden_title", &[]),
         all.len()
     );
-    c.add(title.clone(), title);
-    let hint = format!(
-        "<i>{}</i>",
-        escape(&ui.text("hidden_hint", &[("prefix", prefix.into())]))
+    c.add(
+        format!(
+            "{} <b>{}</b> {}",
+            icon("hide", ui.premium),
+            ui.text("hidden_title", &[]),
+            badge(&all.len().to_string(), " style=\"primary\"")
+        ),
+        title,
     );
-    c.add(hint.clone(), hint);
+    if !all.is_empty() {
+        let hint = format!(
+            "<i>{}</i>",
+            escape(&ui.text("hidden_hint", &[("prefix", prefix.into())]))
+        );
+        c.add(hint.clone(), hint);
+    }
     for module in all.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
         let (r, p) = entry(&mut c, module, state, ui);
         let undo = if owner {
@@ -830,7 +851,8 @@ fn hidden(catalog: &Catalog, state: &State, ui: Ui, prefix: &str, owner: bool) -
         c.add(format!("{r}{undo}"), p);
     }
     if all.is_empty() {
-        c.add(ui.text("hidden_none", &[]), ui.text("hidden_none", &[]));
+        let line = format!("<i>{}</i>", escape(&ui.text("hidden_none", &[])));
+        c.add(line.clone(), line);
     }
     let mut rows = vec![];
     if owner && !all.is_empty() {
@@ -1058,15 +1080,11 @@ fn card(
             } else {
                 format!(" <i>{}</i>", escape(&short(&usage, 80)))
             },
-            escape(&short(
-                if description.is_empty() {
-                    ui.text("undoc", &[])
-                } else {
-                    description
-                }
-                .as_str(),
-                120
-            )),
+            if description.is_empty() {
+                format!("<i>{}</i>", escape(&ui.text("undoc", &[])))
+            } else {
+                escape(&short(&description, 120))
+            },
             if aliases.is_empty() {
                 String::new()
             } else {
@@ -1089,8 +1107,9 @@ fn card(
         commands.len()
     );
     if rich.is_empty() {
-        rich.push(ui.text("no_commands", &[]));
-        plain.push(ui.text("no_commands", &[]));
+        let line = format!("<i>{}</i>", escape(&ui.text("no_commands", &[])));
+        rich.push(line.clone());
+        plain.push(line);
     }
     c.add(
         details(&title, &rich.join("<br>"), commands.len() <= 8),
@@ -1127,9 +1146,13 @@ fn card(
                 format!(
                     "{} <code>@{} {}</code> — {}",
                     icon(if guest { "guest" } else { "bot" }, ui.premium),
-                    escape(bot),
+                    escape(if bot.is_empty() { "bot" } else { bot }),
                     escape(&cmd.name),
-                    escape(&short(&cmd.description, 60))
+                    if cmd.description.is_empty() {
+                        escape(&ui.text("undoc", &[]))
+                    } else {
+                        escape(&short(&cmd.description, 60))
+                    }
                 )
             })
             .collect::<Vec<_>>()
@@ -1138,19 +1161,6 @@ fn card(
             details(&title, &lines.replace('\n', "<br>"), false),
             format!("{title}\n{lines}"),
         );
-    }
-    if module.name == crate::info::MODULE {
-        let title = format!(
-            "{} {}",
-            icon("placeholder", ui.premium),
-            ui.text("placeholders", &[])
-        );
-        let list = crate::info::PLACEHOLDERS
-            .iter()
-            .map(|p| format!("{} <code>{{{p}}}</code>", icon("placeholder", ui.premium)))
-            .collect::<Vec<_>>()
-            .join(" ");
-        c.add(details(&title, &list, false), format!("{title}\n{list}"));
     }
     if let Some(dev) = &module.metadata.developer {
         let text = format!(
@@ -1166,7 +1176,8 @@ fn card(
             icon("info", ui.premium),
             escape(&ui.text("not_exact", &[("name", module.name.clone())]))
         );
-        c.add(text.clone(), text);
+        c.rich.insert(0, text.clone());
+        c.plain.insert(0, text);
     }
     let mut rows = vec![];
     let navs = pager(&state, page, pages, true);

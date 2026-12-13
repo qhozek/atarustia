@@ -293,7 +293,7 @@ impl Plain {
             .get("data")
             .and_then(|data| taps.get(data))
             .cloned();
-        let key = known.unwrap_or_else(|| match kind {
+        let mut key = known.unwrap_or_else(|| match kind {
             "callback_data" => FallbackKey {
                 key: Key {
                     text: text.clone(),
@@ -309,14 +309,10 @@ impl Plain {
                     .filter(|v| !v.is_empty())
                     .cloned()
                     .unwrap_or_else(|| " ".into());
-                let label = if text.chars().count() <= 2 {
-                    format!("{text} {value}").chars().take(64).collect()
-                } else {
-                    text.clone()
-                };
+
                 FallbackKey {
                     key: Key {
-                        text: label,
+                        text: text.clone(),
                         action: Some(Action::Copy { text: value }),
                         url: None,
                     },
@@ -351,6 +347,24 @@ impl Plain {
                 appearance: Default::default(),
             },
         });
+        // The text keyboard loses the surrounding command or list item.
+        // Keep the action intact and identify its target on the button itself.
+        match &key.key.action {
+            Some(Action::Copy { text: value })
+                if kind == "copy_text" && text.chars().count() <= 2 =>
+            {
+                key.key.text = format!("{text} {value}").chars().take(64).collect();
+                key.appearance.emoji_id = None;
+            }
+            Some(Action::Configure {
+                operation: crate::config_ui::Operation::RemoveItem { item, .. },
+                ..
+            }) => {
+                key.key.text = format!("✕ {}", crate::config_ui::python(item));
+                key.appearance.emoji_id = None;
+            }
+            _ => {}
+        }
         if let Some(row) = &mut self.row {
             row.push(key);
         } else if kind == "callback_data" {

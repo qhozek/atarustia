@@ -124,6 +124,18 @@ fn premium_help_has_original_section_and_copy_icons_and_footer_styles() {
             ..Default::default()
         });
         let mut forms = Forms::default();
+        let fallback = atarustia::rich_html::fallback(
+            card.rich_html.as_deref().unwrap(),
+            &card.rich_buttons,
+            &card.rich_button_appearance,
+        );
+        assert!(
+            fallback
+                .rows
+                .iter()
+                .flatten()
+                .any(|button| button.key.text.ends_with(" .Core_cmd"))
+        );
         let (id, _) = forms.create(card, 123, vec![]).unwrap();
         let html = forms.rich_source(&id).unwrap();
         assert_eq!(html.contains("emoji-id=\"6021445064096486884\""), premium);
@@ -149,6 +161,30 @@ fn catalogue_has_original_sections_fifteen_external_entries_and_core_on_every_pa
         screen.validate().unwrap();
         assert!(screen.text.contains("Встроенные модули"));
         assert!(screen.text.contains("Core"));
+        assert!(
+            screen
+                .rich_html
+                .as_ref()
+                .unwrap()
+                .contains("Внешние модули</b> · 31")
+        );
+        let pager = &screen.buttons[0];
+        assert_eq!(pager.len(), 3);
+        assert!(matches!(pager[1].action, Some(Action::Disabled)));
+        for (index, target) in [
+            (0, page.checked_sub(1)),
+            (2, (page < 2).then_some(page + 1)),
+        ] {
+            match target {
+                Some(target) => assert!(
+                    matches!(&pager[index].action, Some(Action::HelpNavigate { state }) if state.page == target)
+                ),
+                None => {
+                    assert_eq!(pager[index].text, "·");
+                    assert!(matches!(pager[index].action, Some(Action::Disabled)));
+                }
+            }
+        }
         assert!(screen.rich_html.as_ref().unwrap().contains("<img"));
         assert!(screen.rich_html.as_ref().unwrap().contains("<details"));
         assert_eq!(screen.rich_buttons.iter().filter(|k|matches!(&k.action,Some(Action::HelpNavigate{state}) if state.module.is_some())).count(),if page<2{16}else{2});
@@ -499,4 +535,40 @@ fn retry_preserves_rich_navigation_before_text_fallback() {
     assert!(forms.retry_screen(&id));
     assert!(matches!(read(&mut forms), Msg::Text(_)));
     assert!(!forms.retry_screen(&id));
+}
+
+#[test]
+fn empty_modules_and_unicode_summaries_match_original_help() {
+    let mut m = module("Quickstart", true);
+    m.commands.clear();
+    m.description = format!("{}xx\nline two", "🦀".repeat(47));
+    let mut c = Catalog {
+        modules: vec![m],
+        libraries: vec![],
+    };
+    let home = render(&c, &State::default(), true);
+    let rich = home.rich_html.unwrap();
+    assert!(rich.contains(&format!(
+        r#"<tg-button type="disabled">нет команд</tg-button> <i>{}…</i>"#,
+        "🦀".repeat(47)
+    )));
+    assert!(!rich.contains("line two"));
+    c.modules[0].description.clear();
+    assert!(
+        !render(&c, &State::default(), true)
+            .rich_html
+            .unwrap()
+            .contains("<i></i>")
+    );
+    let hidden = render(
+        &c,
+        &State {
+            hidden: true,
+            ..Default::default()
+        },
+        true,
+    );
+    let rich = hidden.rich_html.unwrap();
+    assert!(rich.contains(r#"<tg-button type="disabled" style="primary">0</tg-button>"#));
+    assert_eq!(rich.matches("<i>").count(), 1);
 }

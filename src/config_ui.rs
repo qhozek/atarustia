@@ -156,6 +156,17 @@ pub fn python(value: &Value) -> String {
         _ => value.to_string(),
     }
 }
+// Original Choice buttons strip formatting before taking the first 24 characters.
+fn choice_label(option: &Value) -> String {
+    static TAGS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"</?(?:b|i|u|strong|em|strike|del|(?:a|code|pre|emoji|blockquote).*?)>")
+            .unwrap()
+    });
+    TAGS.replace_all(&python(option), "")
+        .chars()
+        .take(24)
+        .collect()
+}
 fn short(s: &str, limit: usize) -> String {
     if s.chars().count() <= limit {
         s.into()
@@ -216,9 +227,9 @@ fn badge(text: impl AsRef<str>, style: &str) -> String {
 fn details(title: &str, body: &str) -> String {
     format!("<details><summary>{title}</summary>{body}</details>")
 }
-fn row(buttons: &[String]) -> String {
+fn row(buttons: &[String], align: &str) -> String {
     format!(
-        "<tg-button-row align=\"left\">{}</tg-button-row>",
+        "<tg-button-row align=\"{align}\">{}</tg-button-row>",
         buttons.join("")
     )
 }
@@ -432,7 +443,12 @@ pub fn render(modules: &[Module], state: &State, ui: Ui) -> Result<Screen> {
                     );
                     let (v, h) = inner(m.validators.get(p));
                     c.add(format!(
-                        "    {tap} {}",
+                        "    {tap}{} {}",
+                        if m.changed(p) {
+                            format!(" {}", ui.icon("edit"))
+                        } else {
+                            String::new()
+                        },
                         ui.value(&m.values[p], kind(v), h, 32)
                     ));
                 }
@@ -588,6 +604,9 @@ pub fn render(modules: &[Module], state: &State, ui: Ui) -> Result<Screen> {
                 docs.push(format!("• <b>{}</b> — {}", escape(p), escape(d)));
             }
         }
+        if m.keys().next().is_none() {
+            c.add(format!("<i>{}</i>", escape(&ui.text("no_params"))));
+        }
         if !docs.is_empty() {
             c.add(details(
                 &format!("{} {}", ui.icon("info"), ui.text("about")),
@@ -729,7 +748,7 @@ pub fn render(modules: &[Module], state: &State, ui: Ui) -> Result<Screen> {
             Style::Default,
             if state.show { "hide" } else { "eye" },
         );
-        c.add(row(&[tap]));
+        c.add(row(&[tap], "left"));
     }
     if !masked {
         match v {
@@ -749,7 +768,7 @@ pub fn render(modules: &[Module], state: &State, ui: Ui) -> Result<Screen> {
                     },
                     if on { Style::Default } else { Style::Danger },
                 );
-                c.add(row(&[a, b]));
+                c.add(row(&[a, b], "left"));
             }
             Some(Validator::Choice { values }) | Some(Validator::MultiChoice { values }) => {
                 let multi = k == "MultiChoice";
@@ -768,7 +787,7 @@ pub fn render(modules: &[Module], state: &State, ui: Ui) -> Result<Screen> {
                         "○ "
                     };
                     taps.push(c.tap(
-                        format!("{mark}{}", short(&python(option), 24)),
+                        format!("{mark}{}", choice_label(option)),
                         state.clone(),
                         if multi {
                             Operation::Toggle {
@@ -792,7 +811,7 @@ pub fn render(modules: &[Module], state: &State, ui: Ui) -> Result<Screen> {
                     2
                 };
                 for chunk in taps.chunks(width) {
-                    c.add(row(chunk));
+                    c.add(row(chunk, "left"));
                 }
             }
             Some(Validator::Integer { .. }) | Some(Validator::Float { .. }) => {
@@ -824,7 +843,7 @@ pub fn render(modules: &[Module], state: &State, ui: Ui) -> Result<Screen> {
                     });
                 }
                 taps.insert(2, badge(current.to_string(), "primary"));
-                c.add(row(&taps));
+                c.add(row(&taps, "center"));
             }
             Some(Validator::Series { .. }) => {
                 if let Some(items) = value.as_array() {
@@ -1473,17 +1492,24 @@ pub fn settings_confirmation(english: bool, restart: bool) -> Screen {
         html: true,
         buttons: vec![vec![
             key(
-                if restart {
-                    "🔄 Restart"
-                } else {
-                    "🪂 Update"
-                },
+                crate::original::text(
+                    english,
+                    "settings",
+                    if restart {
+                        "btn_restart"
+                    } else {
+                        "btn_confirm_update"
+                    },
+                ),
                 Action::SettingsMaintenance {
                     restart,
                     confirmed: true,
                 },
             ),
-            key("🚫 Cancel", Action::Close),
+            key(
+                crate::original::text(english, "settings", "cancel"),
+                Action::Close,
+            ),
         ]],
         button_appearance: vec![vec![
             Appearance {

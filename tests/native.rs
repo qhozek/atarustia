@@ -1194,3 +1194,71 @@ async fn hidden_help_and_disabled_watchers_do_not_modify_state() {
     assert!(!f.ctx.help().contains("[hello]"));
     f.connection.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn builtin_menus_keep_navigation_after_rich_rejection() {
+    use atarustia::{config_ui, forms::Forms, help};
+    use grammers_client::tl::enums::{
+        InputBotInlineMessage as Msg, InputBotInlineResult as Result,
+    };
+    let f = Fixture::new();
+    f.ctx
+        .db
+        .set("atarustia.main", "command_prefix", "!")
+        .unwrap();
+    for lang in ["ru", "en"] {
+        f.ctx
+            .db
+            .set("atarustia.translations", "lang", lang)
+            .unwrap();
+        for premium in [false, true] {
+            f.ctx.db.set("RustRuntime", "premium", premium).unwrap();
+            let home = help::build(&f.ctx, 1, None, &Default::default())
+                .await
+                .unwrap();
+            let config = config_ui::build(&f.ctx, &Default::default(), None).unwrap();
+            for (screen, count) in [(home, 13), (config, 4)] {
+                let mut forms = Forms::default();
+                let (id, _) = forms.create(screen, 1, vec![]).unwrap();
+                let Result::Result(result) = forms.inline_result(&id).unwrap() else {
+                    panic!()
+                };
+                let Msg::RichMessage(article) = result.send_message else {
+                    panic!()
+                };
+                assert!(article.reply_markup.is_some());
+                let html = forms.rich_source(&id).unwrap();
+                assert_eq!(html.matches("type=\"callback_data\"").count(), count);
+                assert_eq!(html.contains("<tg-emoji"), premium);
+                assert!(!html.contains("{{atarustia:"));
+                assert!(forms.plain_fallback(&id));
+                let Result::Result(result) = forms.inline_result(&id).unwrap() else {
+                    panic!()
+                };
+                let Msg::Text(fallback) = result.send_message else {
+                    panic!()
+                };
+                assert!(fallback.message.contains("ataraxiaInfo"));
+                assert!(!fallback.message.contains("<tg-"));
+                let Some(grammers_client::tl::enums::ReplyMarkup::ReplyInlineMarkup(markup)) =
+                    fallback.reply_markup
+                else {
+                    panic!()
+                };
+                assert_eq!(
+                    markup
+                        .rows
+                        .iter()
+                        .map(
+                            |grammers_client::tl::enums::KeyboardInlineButtonRow::Row(row)| row
+                                .buttons
+                                .len()
+                        )
+                        .sum::<usize>(),
+                    count + 1
+                );
+            }
+        }
+    }
+    f.connection.close().await.unwrap();
+}

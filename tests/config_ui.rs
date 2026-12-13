@@ -136,6 +136,12 @@ fn parameter_boolean_rich_buttons_and_fallback_rows() {
 #[test]
 fn bounded_numeric_steps_float_and_stale_mutations() {
     let s = render(&state("count"));
+    assert!(
+        s.rich_html
+            .as_ref()
+            .unwrap()
+            .contains(r#"<tg-button-row align="center">"#)
+    );
     assert!(s.text.contains("Number &lt;&amp;&gt;"));
     assert!(s.rich_html.as_ref().unwrap().contains("0…5"));
     let steps: Vec<_> = s
@@ -494,4 +500,53 @@ fn fallback_number_row_retains_disabled_bounds_and_current_value() {
             .len(),
         1
     );
+}
+
+#[test]
+fn config_labels_preserve_choice_values_and_identify_series_items() {
+    let mut m = module();
+    let value = json!("<b>01234567890123456789012345</b>");
+    m.validators.insert(
+        "choice".into(),
+        Validator::Choice {
+            values: vec![value.clone()],
+        },
+    );
+    m.folders.insert("enabled".into(), "Shared".into());
+    let folder = config_ui::render(
+        &[m.clone()],
+        &State {
+            folder: Some("Shared".into()),
+            ..Default::default()
+        },
+        ui(),
+    )
+    .unwrap();
+    assert!(folder.text.contains("enabled ✎"));
+    let s = config_ui::render(&[m], &state("choice"), ui()).unwrap();
+    assert!(s.rich_buttons.iter().any(|k| k.text == "○ 012345678901234567890123" && matches!(&k.action, Some(Action::Configure { operation: Operation::Set {value: original}, .. }) if original == &value)));
+    let series = render(&state("items"));
+    let rows = series.config_fallback.unwrap();
+    for label in ["✕ one", "✕ two"] {
+        assert!(rows.iter().flatten().any(|key| key.text == label));
+    }
+}
+
+#[test]
+fn settings_confirmations_follow_the_selected_language() {
+    for (english, restart, update, cancel) in [
+        (false, "🔄 Перезагрузка", "🪂 Обновить", "🚫 Отмена"),
+        (true, "🔄 Restart", "🪂 Update", "🚫 Cancel"),
+    ] {
+        for (is_restart, label) in [(true, restart), (false, update)] {
+            let menu = config_ui::settings_confirmation(english, is_restart);
+            menu.validate().unwrap();
+            assert_eq!(menu.buttons[0][0].text, label);
+            assert_eq!(menu.buttons[0][1].text, cancel);
+            assert!(matches!(menu.buttons[0][1].action, Some(Action::Close)));
+            assert!(
+                matches!(menu.buttons[0][0].action, Some(Action::SettingsMaintenance { restart, confirmed: true }) if restart == is_restart)
+            );
+        }
+    }
 }
