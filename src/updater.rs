@@ -349,6 +349,19 @@ pub async fn sync(root: &Path) -> Result<()> {
             std::env::join_paths(paths).context("invalid build PATH")?,
         );
     }
+    // Keep alternating final binaries, but let Cargo reuse the release dependencies.
+    // Do not share intermediate hard links with a running Windows executable.
+    #[cfg(unix)]
+    if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
+        let cache = shared_cache(&target_root(root));
+        tracing::info!(path = %cache.display(), "reusing Cargo build directory");
+        command.env("CARGO_BUILD_BUILD_DIR", cache);
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("CARGO_BUILD_JOBS").is_none() && low_memory_linux() {
+        command.env("CARGO_BUILD_JOBS", "1");
+        tracing::info!("limiting Cargo to one job on a low-memory host");
+    }
     // Check skips linking: do not stop a working account for an unlinked update.
     command
         .args([
@@ -430,14 +443,53 @@ fn cargo_path() -> Result<std::path::PathBuf> {
 /// Alternate build directories: Windows cannot overwrite the running executable.
 pub fn build_directory(root: &Path) -> std::path::PathBuf {
     let current = std::env::current_exe().unwrap_or_default();
-    build_directory_for(root, &current)
+    alternate_directory(&target_root(root), &current)
 }
-fn build_directory_for(root: &Path, current: &Path) -> std::path::PathBuf {
-    let target = match std::env::var_os("CARGO_TARGET_DIR") {
+fn target_root(root: &Path) -> std::path::PathBuf {
+    match std::env::var_os("CARGO_TARGET_DIR").filter(|p| !p.is_empty()) {
         Some(path) => root.join(path),
         None => root.join("target"),
-    };
-    alternate_directory(&target, current)
+    }
+}
+
+#[cfg(unix)]
+fn shared_cache(target: &Path) -> std::path::PathBuf {
+    // Older versions built everything inside a slot. Keep using a warm cache
+    // there when the original installation was a debug build.
+    [
+        target.to_owned(),
+        target.join("atarustia-update-a"),
+        target.join("atarustia-update-b"),
+    ]
+    .into_iter()
+    .find(|dir| dir.join("release/atarustia").is_file() && dir.join("release/build").is_dir())
+    .unwrap_or_else(|| target.to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn low_memory_linux() -> bool {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let v2 = std::fs::read_to_string("/sys/fs/cgroup/memory.max").unwrap_or_default();
+    let v1 =
+        std::fs::read_to_string("/sys/fs/cgroup/memory/memory.limit_in_bytes").unwrap_or_default();
+    low_memory(&meminfo, [&v2, &v1])
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn low_memory(meminfo: &str, limits: [&str; 2]) -> bool {
+    let host = meminfo.lines().find_map(|line| {
+        line.strip_prefix("MemTotal:")?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1024)
+    });
+    limits
+        .into_iter()
+        .filter_map(|s| s.trim().parse::<u64>().ok())
+        .chain(host)
+        .any(|bytes| bytes > 0 && bytes <= 2 * 1024 * 1024 * 1024)
 }
 fn alternate_directory(target: &Path, current: &Path) -> std::path::PathBuf {
     let first = target.join("atarustia-update-a");
@@ -529,6 +581,37 @@ mod tests {
         let error = sync(dir.path()).await.unwrap_err();
         assert!(error.to_string().contains("no Cargo.toml"));
     }
+    #[test]
+    fn detect_low_memory_host_and_container_limits() {
+        let small = "MemTotal:        1999999 kB\nMemFree:  100 kB";
+        let large = "MemTotal:        8192000 kB\nMemFree:  100 kB";
+        assert!(low_memory(small, ["max", ""]));
+        assert!(low_memory(large, ["2147483648\n", ""]));
+        assert!(low_memory(large, ["max", "1073741824"]));
+        assert!(!low_memory(large, ["max", "9223372036854771712"]));
+        assert!(!low_memory("", ["", ""]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slots_share_the_installation_cache_or_reuse_a_legacy_build() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path();
+        assert_eq!(shared_cache(target), target);
+        let a = alternate_directory(target, &target.join("release/atarustia"));
+        let b = alternate_directory(target, &a.join("release/atarustia"));
+        std::fs::create_dir_all(a.join("release/build")).unwrap();
+        assert_eq!(shared_cache(target), target);
+        std::fs::write(a.join("release/atarustia"), b"fixture").unwrap();
+        assert_eq!(shared_cache(target), a);
+        std::fs::create_dir_all(b.join("release")).unwrap();
+        std::fs::write(b.join("release/atarustia"), b"next").unwrap();
+        assert_eq!(shared_cache(target), a);
+        std::fs::create_dir_all(target.join("release/build")).unwrap();
+        std::fs::write(target.join("release/atarustia"), b"initial").unwrap();
+        assert_eq!(shared_cache(target), target);
+    }
+
     #[test]
     fn update_build_never_overwrites_the_running_windows_executable() {
         let target = Path::new("target");
@@ -774,7 +857,12 @@ mod tests {
         let error = sync(dir.path()).await.unwrap_err().to_string();
         assert!(error.contains("error"));
         assert!(dir.path().join("src/main.rs").is_file());
-        assert!(!dir.path().join("target/release").exists());
+        assert!(
+            !dir.path()
+                .join("target/release")
+                .join(executable_name("atarustia"))
+                .exists()
+        );
     }
     #[tokio::test]
     async fn linker_failure_is_reported_before_shutdown() {
