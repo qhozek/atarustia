@@ -8,6 +8,8 @@ Current-main command catalogue, language packs and terminal artwork target:
 Python compatibility code in src/python/bridge_screens.py and the inline error cards
 in src/python/bridge_inline.py are adapted from ataraxia/inline/screens.py and
 ataraxia/inline/types.py at that same revision (AGPL-3.0-only).
+The inline object definitions in src/python/bridge_botapi.py are adapted from
+ataraxia/inline/botapi.py at that revision under the same license.
 The web-resources/ frontend is copied byte-for-byte from snapshot
 a58e7019690abfec05e06b7383538fad39dc2d01 under the project's AGPL-3.0 license.
 assets/ataraxia.png, assets/bot_pfp.png and assets/ataraxia_backup.png are also

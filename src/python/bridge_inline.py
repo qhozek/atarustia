@@ -7,7 +7,8 @@ import json
 import time
 import re
 import bridge_screens as screens
-from types import SimpleNamespace
+import html
+import bridge_botapi as botapi
 
 current = contextvars.ContextVar("inline_manager", default=None)
 
@@ -18,16 +19,55 @@ def media(value, kind):
     return dict(kind=kind, source=source)
 
 
+def inline_result(item):
+    if not isinstance(item, botapi.InlineQueryResult):
+        return item
+    data = dict(id=item.id, title=item.title, description=item.description,
+                thumb=item.thumbnail_url, reply_markup=item.reply_markup)
+    if item.type == "article":
+        content = item.input_message_content
+        if not isinstance(content, botapi.InputTextMessageContent):
+            raise TypeError("expected InputTextMessageContent")
+        text, mode = content.message_text, content.parse_mode
+        field = "message"
+    else:
+        key = "file" if item.type == "document" else item.type
+        data[key] = getattr(item, item.type + "_url")
+        if getattr(item, "mime_type", None):
+            data["mime_type"] = item.mime_type
+        text, mode, field = item.caption or "", item.parse_mode, "caption"
+    data[field] = text if (mode or "").lower() == "html" else html.escape(text, quote=False)
+    return data
+
+
+def keyboard_button(button):
+    if not isinstance(button, botapi.InlineKeyboardButton):
+        return button
+    fields = ("text", "url", "switch_inline_query", "switch_inline_query_current_chat",
+              "style", "disabled")
+    spec = {key: getattr(button, key) for key in fields if getattr(button, key) is not None}
+    if button.copy_text is not None:
+        spec["copy"] = button.copy_text.text
+    if button.icon_custom_emoji_id:
+        spec["emoji_id"] = button.icon_custom_emoji_id
+    return spec
+
+
 class InlineQuery:
     def __init__(self, query):
         self.__dict__.update(query)
-        self.from_user = SimpleNamespace(**query["from_user"])
+        self.from_user = botapi.User(**query["from_user"])
         self.args = (self.query.split(maxsplit=1) + [""])[1]
         self.inline_query = self
         self.results = None
+        self.options = {}
 
     async def answer(self, results, **options):
         self.results = results
+        self.options = {key: value for key, value in options.items() if value is not None}
+        if "switch_pm_text" in self.options:
+            self.options["button"] = dict(type="start", text=self.options.pop("switch_pm_text"),
+                                          parameter=self.options.pop("switch_pm_parameter", "start"))
         return True
 
 
@@ -98,28 +138,45 @@ class InlineMessage:
         self.form = form
         self.inline_message_id = None
 
+    async def _change(self, operation, panel=None):
+        data = json.dumps(dict(operation=operation, unit=self.unit_id, panel=panel))
+        await asyncio.to_thread(self.inline_manager.module.client._bridge.inline_form, data)
+        return True
+
+    async def edit(self, text=None, reply_markup=None, **options):
+        manager = self.inline_manager
+        panel, handlers = manager.rebuild(self.form, text, reply_markup, options)
+        await self._change("edit", panel)
+        self.form = manager.remember(self.unit_id, panel, handlers, panel["access"]["force_me"])
+        return self
+
+    async def delete(self):
+        return await self._change("delete")
+
+    async def unload(self):
+        return await self._change("unload")
+
 
 class InlineCall(InlineMessage):
     def __init__(self, manager, unit, form, query):
         super().__init__(manager, unit, form)
         self.id = query["id"]
-        self.from_user = SimpleNamespace(**query["from_user"])
+        self.from_user = botapi.User(**query["from_user"])
         self.message = query.get("message")
         self.inline_message_id = query.get("inline_message_id")
         self.chat_instance = query.get("chat_instance")
         self.data = query.get("data")
         self.result = {}
 
-    async def answer(self, text=None, show_alert=False, **kwargs):
-        self.result["answer"] = [text or "", bool(show_alert)]
+    async def answer(self, text=None, show_alert=False, url=None, cache_time=None):
+        self.result["answer"] = dict(text=text, show_alert=bool(show_alert),
+                                     url=url, cache_time=cache_time or 0)
         return True
 
     async def edit(self, text=None, reply_markup=None, **options):
         manager = self.inline_manager
-        panel, handlers = manager.panel(
-            text if text is not None else self.form["text"], reply_markup,
-            ttl=self.form["ttl_seconds"], force_me=self.form["force_me"], **options)
-        manager.remember(self.unit_id, panel, handlers, self.form["force_me"])
+        panel, handlers = manager.rebuild(self.form, text, reply_markup, options)
+        self.form = manager.remember(self.unit_id, panel, handlers, panel["access"]["force_me"])
         self.result["edit"] = panel
         return self
 
@@ -137,6 +194,26 @@ class InlineManager:
         self.module = module
         self.serial = itertools.count(1)
         self.handlers = {}
+        self.hooks = {}
+
+    async def unload(self, unit):
+        hook = self.hooks.pop(unit, None)
+        self.handlers = {k: record for k, record in self.handlers.items() if record[1] != unit}
+        if hook is not None:
+            result = hook()
+            if inspect.isawaitable(result):
+                await result
+
+    def rebuild(self, form, text, markup, options):
+        for key, value in form["access"].items():
+            if options.get(key) is None:
+                options[key] = value
+        if text is None and not options.get("markdown") and not options.get("rich_html"):
+            text = form["text"]
+            if form["markdown"]:
+                options["markdown"], text = text, ""
+        options.setdefault("ttl", form["ttl_seconds"])
+        return self.panel(text, markup, **options)
 
     @property
     def init_complete(self):
@@ -149,9 +226,9 @@ class InlineManager:
                               translate=None if bridge.language.startswith("en") else labels.get)
 
     async def show(self, call, screen):
-        if isinstance(call, InlineCall):
+        if isinstance(call, InlineMessage):
             await call.edit(rich_html=screen)
-            if call.data is not None and "answer" not in call.result:
+            if isinstance(call, InlineCall) and call.data is not None and "answer" not in call.result:
                 await call.answer(screen.toast, screen.alert)
             return call
         return await self.form("", call, rich_html=screen)
@@ -162,7 +239,9 @@ class InlineManager:
         result = await self.module.inline_handlers[name](query)
         if query.results is not None:
             result = query.results
-        results = [result] if isinstance(result, dict) else result or []
+        results = [result] if isinstance(result, (dict, botapi.InlineQueryResult)) else result or []
+        if isinstance(results, (tuple, list)):
+            results = [inline_result(item) for item in results]
         if (not isinstance(results, list) or len(results) > 50 or
                 any(not isinstance(item, dict) or not any(k in item for k in
                     ("message", "photo", "gif", "video", "file", "audio")) for item in results)):
@@ -174,11 +253,15 @@ class InlineManager:
             panel, handlers = self.panel(item.get("message", item.get("caption", "")),
                                          item.get("reply_markup"), **options)
             self.remember(None, panel, handlers, False)
-            output.append(dict(title=item.get("title") or name, description=item.get("description"),
+            output.append(dict(id=item.get("id"), title=item.get("title") or name, description=item.get("description"),
                                thumb=item.get("thumb"), panel=panel))
+        if query.options:
+            return json.dumps(dict(results=output, options=dict(
+                {"cache_time": 0, "is_personal": True}, **query.options)))
         return json.dumps(output)
 
     def button(self, spec, handlers, force_me):
+        spec = keyboard_button(spec)
         b = dict(text=spec["text"] or "·", appearance=dict(style=spec.get("style") or "default",
                  emoji_id=int(spec["emoji_id"]) if spec.get("emoji_id") else None))
         action = spec.get("action")
@@ -203,13 +286,25 @@ class InlineManager:
             b.update(kind="callback", handle=handle, force_me=bool(force_me or spec.get("force_me")))
         else:
             raise NotImplementedError("unsupported inline button")
+        if b["kind"] in ("input", "callback"):
+            b["access"] = dict(always_allow=list(spec.get("always_allow") or []),
+                               disable_security=bool(spec.get("disable_security")))
         return b
 
     def panel(self, text, markup, *, rich_html=None, ttl=None, force_me=False,
               pages=None, gallery=None, close=False, **options):
-        if any(options.get(key) for key in ("markdown", "location", "on_unload", "always_allow",
-                                            "manual_security", "disable_security")):
-            raise NotImplementedError("unsupported form option")
+        if options.get("location"):
+            raise NotImplementedError("location forms are not supported")
+        markdown = options.get("markdown")
+        if isinstance(markdown, str):
+            if text or rich_html is not None:
+                raise ValueError("markdown cannot be combined with text or rich_html")
+            text, markdown = markdown, True
+        elif markdown and (not pages or markdown is not True):
+            raise TypeError("expected Markdown text or a list with markdown=True")
+        access = dict(always_allow=list(options.get("always_allow") or []),
+                      force_me=bool(force_me), manual_security=bool(options.get("manual_security")),
+                      disable_security=bool(options.get("disable_security")))
         handlers = {}
         taps = []
         if isinstance(rich_html, screens.Screen):
@@ -223,6 +318,8 @@ class InlineManager:
             rich_html = re.sub(r'<tg-button type="callback_data"[^>]* data="([a-f0-9]+)">.*?</tg-button>',
                                marker, screen.source, flags=re.S)
             text = screen.plain()[0] or "·"
+        if isinstance(markup, botapi.InlineKeyboardMarkup):
+            markup = markup.inline_keyboard
         rows = [markup] if isinstance(markup, dict) else markup or []
         if rows and isinstance(rows[0], dict):
             rows = [rows]
@@ -235,6 +332,7 @@ class InlineManager:
         if attachments and options.get("mime_type"):
             attachments[0]["mime_type"] = options["mime_type"]
         panel = dict(text=text or "", rich_html=rich_html, buttons=buttons, taps=taps,
+                     markdown=bool(markdown), access=access,
                      pages=pages or [], gallery=gallery or [], close_button=close,
                      media=attachments[0] if attachments else None, ttl_seconds=ttl or 86400)
         return panel, handlers
@@ -261,18 +359,24 @@ class InlineManager:
         return form
 
     async def form(self, text="", message=None, reply_markup=None, *, quiet=False, force_me=False, **options):
-        if isinstance(message, InlineCall):
+        if isinstance(message, InlineMessage):
             return await message.edit(text, reply_markup, **options)
         origin = getattr(self.module, "_command_message", None)
         if origin is None or message is not origin and message != origin.chat_id:
             raise ValueError("inline forms require the current command or its chat")
+        hook = options.pop("on_unload", None)
+        if hook is not None and not callable(hook):
+            raise TypeError("on_unload must be callable")
         panel, handlers = self.panel(text, reply_markup, force_me=force_me, **options)
+        panel["on_unload"] = hook is not None
         try:
             unit = await asyncio.to_thread(self.module.client._bridge.inline_form, json.dumps(panel))
         except RuntimeError:
             if quiet:
                 return False
             raise
+        if hook is not None:
+            self.hooks[unit] = hook
         return InlineMessage(self, unit, self.remember(unit, panel, handlers, force_me))
 
     async def list(self, message, strings, *, custom_buttons=None, **options):

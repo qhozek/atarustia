@@ -475,6 +475,11 @@ pub(crate) async fn check_click(
     user: i64,
 ) -> Result<()> {
     if !security::owners(&context.db, context.owner).contains(&user) {
+        #[cfg(feature = "python")]
+        if let Some(granted) = click.python_override {
+            anyhow::ensure!(granted, "button is not authorized for this user");
+            return Ok(());
+        }
         let gate = context.forms.lock().unwrap().gate(&click.unit);
         let inline_command = context.forms.lock().unwrap().inline_command(&click.unit);
         anyhow::ensure!(
@@ -905,14 +910,9 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                     None
                 };
                 #[cfg(feature = "python")]
-                let python_edit = if let Action::Python {
-                    token,
-                    handle,
-                    force_me,
-                } = &click.action
-                {
+                let python_edit = if let Action::Python { token, handle, .. } = &click.action {
                     use crate::python::inline::{Effect, callback};
-                    match callback(context, &q, &click.unit, *token, *handle, *force_me).await {
+                    match callback(context, &q, &click.unit, *token, *handle).await {
                         Ok(Effect::Done) => return Ok(()),
                         Ok(Effect::Edit(screen)) => Some(screen),
                         Ok(Effect::Close) => None,
@@ -1259,7 +1259,7 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                 };
                 let bot = context.bot.read().await.clone().context("inline bot disconnected")?;
                 {
-                    let rich = context.forms.lock().unwrap().rich_source(&click.unit);
+                    let rich = context.forms.lock().unwrap().rich_content(&click.unit);
                     let media = context.forms.lock().unwrap().media(&click.unit);
                     if let Some(media) = media {
                         bot.bot.edit_callback_media(&q, message, &media).await?;
@@ -1271,14 +1271,14 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                                 bot.bot.edit_callback(&q, message).await?;
                                 break;
                             };
-                            match bot.bot.edit_callback_rich(&q,message,Some(source)).await {
+                            match bot.bot.edit_callback_form(&q,message,source).await {
                                 Ok(_)=>break,
                                 Err(e) if crate::rich_html::rejected_api(&e) => {
                                     tracing::warn!(kind=?e.kind,"Telegram rejected rich callback edit");
                                     let mut forms=context.forms.lock().unwrap();
                                     if !forms.retry_screen(&click.unit) {return Err(e.into());}
                                     message=forms.render(&click.unit,0)?;
-                                    rich=forms.rich_source(&click.unit);
+                                    rich=forms.rich_content(&click.unit);
                                 }
                                 Err(e)=>return Err(e.into()),
                             }

@@ -619,6 +619,30 @@ impl Bot {
         })
         .await
     }
+    pub(crate) async fn edit_inline_form(
+        &self,
+        id: &str,
+        message: InputMessage,
+        rich: Option<crate::bot_edits::RichText>,
+    ) -> ApiResult<()> {
+        boundary(
+            "edit_inline_form",
+            self.native().edit_inline_form(id, message, None, rich),
+        )
+        .await
+    }
+    pub(crate) async fn edit_callback_form(
+        &self,
+        query: &CallbackQuery,
+        message: InputMessage,
+        rich: crate::bot_edits::RichText,
+    ) -> ApiResult<()> {
+        boundary(
+            "edit_callback_form",
+            self.native().edit_callback_form(query, message, Some(rich)),
+        )
+        .await
+    }
     pub async fn edit_inline_caption(
         &self,
         id: &str,

@@ -17,14 +17,14 @@ pub enum Action {
     Python {
         token: u64,
         handle: u64,
-        force_me: bool,
+        access: PythonAccess,
     },
     #[cfg(feature = "python")]
     #[serde(skip)]
     PythonInput {
         token: u64,
         handle: u64,
-        force_me: bool,
+        access: PythonAccess,
         prompt: String,
     },
     Account {
@@ -125,6 +125,12 @@ pub struct Key {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Screen {
+    #[cfg(feature = "python")]
+    #[serde(skip)]
+    pub python_access: Option<PythonAccess>,
+    #[cfg(feature = "python")]
+    #[serde(skip)]
+    pub python_revision: Option<u64>,
     pub text: String,
     pub pages: Vec<String>,
     #[serde(skip)]
@@ -132,6 +138,8 @@ pub struct Screen {
     pub buttons: Vec<Vec<Key>>,
     pub html: bool,
     pub rich_html: Option<String>,
+    #[serde(skip)]
+    pub markdown: bool,
     pub ttl_seconds: u64,
     pub media: Option<crate::media::Media>,
     pub gallery: Vec<crate::media::Media>,
@@ -150,12 +158,17 @@ pub struct Screen {
 impl Default for Screen {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "python")]
+            python_access: None,
+            #[cfg(feature = "python")]
+            python_revision: None,
             text: String::new(),
             pages: vec![],
             output_format: None,
             buttons: vec![],
             html: false,
             rich_html: None,
+            markdown: false,
             ttl_seconds: 86400,
             media: None,
             gallery: vec![],
@@ -200,8 +213,25 @@ pub struct Gate {
     pub module: Option<String>,
     pub permission: crate::security::Permission,
 }
+#[cfg(feature = "python")]
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PythonAccess {
+    pub always_allow: Vec<i64>,
+    pub disable_security: bool,
+    pub manual_security: bool,
+    pub force_me: bool,
+}
+#[cfg(feature = "python")]
+impl PythonAccess {
+    fn grants(&self, user: i64) -> bool {
+        self.disable_security || self.always_allow.contains(&user)
+    }
+}
 #[derive(Clone)]
 pub struct Click {
+    #[cfg(feature = "python")]
+    pub(crate) python_override: Option<bool>,
     pub unit: String,
     pub action: Action,
     pub owner: i64,
@@ -209,6 +239,8 @@ pub struct Click {
 #[derive(Default)]
 pub struct Forms {
     units: HashMap<String, Unit>,
+    #[cfg(feature = "python")]
+    pub(crate) python_hooks: HashMap<String, u64>,
     callbacks: HashMap<String, (String, Action)>,
     inputs: HashMap<(i64, i32), Prompt>,
 }
@@ -372,6 +404,10 @@ impl Screen {
             "choose media or gallery, not both"
         );
         ensure!(self.gallery.len() <= 50, "gallery exceeds 50 items");
+        ensure!(
+            !self.markdown || self.rich_html.is_none(),
+            "cannot mix Markdown and rich HTML"
+        );
         let media_items: Vec<_> = self.media.iter().chain(self.gallery.iter()).collect();
         for media in &media_items {
             media.validate()?;
@@ -382,8 +418,8 @@ impl Screen {
         }
         if !media_items.is_empty() {
             ensure!(
-                self.rich_html.is_none(),
-                "rich HTML cannot be combined with media"
+                self.rich_html.is_none() && !self.markdown,
+                "rich content cannot be combined with media"
             );
             ensure!(
                 self.text.encode_utf16().count() <= 1024
@@ -497,7 +533,25 @@ impl Forms {
             .collect()
     }
     pub fn clear(&mut self) {
+        #[cfg(feature = "python")]
+        let hooks = std::mem::take(&mut self.python_hooks);
         *self = Self::default();
+        #[cfg(feature = "python")]
+        {
+            self.python_hooks = hooks;
+        }
+    }
+    #[cfg(feature = "python")]
+    pub(crate) fn expired_hooks(&mut self) -> Vec<(String, u64)> {
+        if self.python_hooks.is_empty() {
+            return vec![];
+        }
+        self.clean();
+        self.python_hooks
+            .iter()
+            .filter(|(id, _)| !self.units.contains_key(*id))
+            .map(|(id, token)| (id.clone(), *token))
+            .collect()
     }
     pub fn clean(&mut self) {
         let now = Instant::now();
@@ -582,6 +636,12 @@ impl Forms {
             unit.allow.push(user);
         }
         Ok(())
+    }
+    #[cfg(feature = "python")]
+    pub(crate) fn python_form(&self, id: &str, token: u64) -> bool {
+        self.units
+            .get(id)
+            .is_some_and(|u| u.expires > Instant::now() && u.screen.python_revision == Some(token))
     }
     pub fn bind_message(&mut self, id: &str, chat: i64, message: i32) {
         if let Some(unit) = self.units.get_mut(id) {
@@ -724,12 +784,34 @@ impl Forms {
             .cloned()
             .context("form expired or button replaced")?;
         let unit = self.units.get(&id).context("form expired")?;
+        #[cfg(feature = "python")]
+        let python_override = unit.screen.python_access.as_ref().and_then(|form| {
+            let button = match &action {
+                Action::Python { access, .. } | Action::PythonInput { access, .. } => Some(access),
+                Action::Page { .. } | Action::Close => None,
+                _ => return None,
+            };
+            if form.grants(user) || button.is_some_and(|b| b.grants(user)) {
+                Some(true)
+            } else if form.force_me || form.manual_security || button.is_some_and(|b| b.force_me) {
+                Some(false)
+            } else {
+                None
+            }
+        });
+        #[cfg(feature = "python")]
+        let granted = python_override == Some(true);
+        #[cfg(not(feature = "python"))]
+        let granted = false;
         ensure!(
-            user == unit.owner
+            granted
+                || user == unit.owner
                 || (!matches!(action, Action::Control(_)) && unit.allow.contains(&user)),
             "button is not authorized for this user"
         );
         Ok(Click {
+            #[cfg(feature = "python")]
+            python_override,
             unit: id,
             action,
             owner: unit.owner,
@@ -741,6 +823,20 @@ impl Forms {
         unit.screen = screen;
         unit.rich_render = None;
         self.render(id, 0)
+    }
+    pub(crate) fn rich_content(&self, id: &str) -> Option<crate::bot_edits::RichText> {
+        let unit = self.units.get(id)?;
+        if unit.screen.markdown && !unit.rich_failed {
+            let source = unit
+                .screen
+                .pages
+                .get(unit.page)
+                .unwrap_or(&unit.screen.text)
+                .clone();
+            return Some(crate::bot_edits::RichText::Markdown { source });
+        }
+        self.rich_source(id)
+            .map(|source| crate::bot_edits::RichText::Html { source })
     }
     pub fn rich_source(&self, id: &str) -> Option<String> {
         self.units
@@ -766,13 +862,25 @@ impl Forms {
             return Ok(result.clone());
         }
         let body = self.render(id, 0)?;
-        let result = crate::media::inline_result(
+        let mut result = crate::media::inline_result(
             id,
             "ataraxia",
             body,
             self.media(id).as_ref(),
             self.rich_source(id).as_deref(),
         )?;
+        if self.units.get(id).is_some_and(|u| u.screen.markdown)
+            && let Some(markdown) = self.rich_content(id)
+            && let grammers_client::tl::enums::InputBotInlineResult::Result(item) = &mut result
+            && let grammers_client::tl::enums::InputBotInlineMessage::Text(text) =
+                &item.send_message
+        {
+            item.send_message = grammers_client::tl::types::InputBotInlineMessageRichMessage {
+                rich_message: markdown.to_tl()?,
+                reply_markup: crate::bot_edits::inline_markup(text.reply_markup.clone()),
+            }
+            .into();
+        }
         self.units
             .get_mut(id)
             .context("form expired")?
@@ -825,7 +933,7 @@ impl Forms {
 
     pub fn plain_fallback(&mut self, id: &str) -> bool {
         if let Some(unit) = self.units.get_mut(id) {
-            if unit.screen.rich_html.is_some() && !unit.rich_failed {
+            if (unit.screen.rich_html.is_some() || unit.screen.markdown) && !unit.rich_failed {
                 unit.rich_failed = true;
                 unit.inline_snapshot = None;
                 true
@@ -893,6 +1001,8 @@ impl Forms {
             vec![String::new()]
         } else if !unit.screen.gallery.is_empty() && unit.screen.pages.is_empty() {
             vec![unit.screen.text.clone(); unit.screen.gallery.len()]
+        } else if unit.screen.markdown && !unit.rich_failed && unit.screen.pages.is_empty() {
+            vec![unit.screen.text.clone()]
         } else if unit.screen.pages.is_empty() {
             crate::output::pages(&unit.screen.text)
         } else {
@@ -1143,6 +1253,69 @@ mod tests {
     use super::*;
     #[test]
     #[cfg(feature = "python")]
+    fn scoped_access_and_unload_hooks_follow_form_lifetime() {
+        let mut forms = Forms::default();
+        let create = |allow: Vec<i64>| Screen {
+            text: "Click".into(),
+            python_revision: Some(7),
+            python_access: Some(PythonAccess {
+                force_me: true,
+                always_allow: allow,
+                ..Default::default()
+            }),
+            buttons: vec![vec![
+                Key {
+                    text: "A".into(),
+                    url: None,
+                    action: Some(Action::Python {
+                        token: 7,
+                        handle: 1,
+                        access: PythonAccess {
+                            always_allow: vec![30],
+                            ..Default::default()
+                        },
+                    }),
+                },
+                Key {
+                    text: "B".into(),
+                    url: None,
+                    action: Some(Action::Python {
+                        token: 7,
+                        handle: 2,
+                        access: Default::default(),
+                    }),
+                },
+            ]],
+            ..Default::default()
+        };
+        let (id, _) = forms.create(create(vec![20]), 10, vec![]).unwrap();
+        forms.python_hooks.insert(id.clone(), 7);
+        let tokens = forms.units[&id].tokens.clone();
+        assert_eq!(
+            forms.click(&tokens[0], 10).unwrap().python_override,
+            Some(false)
+        );
+        assert_eq!(
+            forms.click(&tokens[0], 30).unwrap().python_override,
+            Some(true)
+        );
+        assert!(forms.click(&tokens[1], 30).is_err());
+        assert_eq!(
+            forms.click(&tokens[1], 20).unwrap().python_override,
+            Some(true)
+        );
+        assert!(forms.click(&tokens[0], 50).is_err());
+        forms.replace(&id, create(vec![])).unwrap();
+        assert!(forms.click(&tokens[0], 20).is_err());
+        let next = forms.units[&id].tokens[0].clone();
+        assert!(forms.click(&next, 20).is_err());
+        assert!(forms.expired_hooks().is_empty());
+        forms.units.get_mut(&id).unwrap().expires = Instant::now();
+        assert_eq!(forms.expired_hooks(), vec![(id, 7)]);
+    }
+
+    #[test]
+    #[cfg(feature = "python")]
     fn python_input_checks_sender_and_expires_on_keyboard_change() {
         let mut forms = Forms::default();
         let screen = Screen {
@@ -1154,7 +1327,7 @@ mod tests {
                 action: Some(Action::PythonInput {
                     token: 1,
                     handle: 2,
-                    force_me: false,
+                    access: Default::default(),
                     prompt: "Enter name".into(),
                 }),
             }]],
@@ -1184,6 +1357,38 @@ mod tests {
             )
             .unwrap();
         assert!(forms.click(&key, 42).is_err());
+    }
+    #[test]
+    fn markdown_form_uses_native_rich_transport_and_tracks_pages() {
+        use grammers_client::tl::enums::{
+            InputBotInlineMessage, InputBotInlineResult, InputRichMessage,
+        };
+        let mut forms = Forms::default();
+        let (id, _) = forms
+            .create(
+                Screen {
+                    markdown: true,
+                    pages: vec!["**one**".into(), "# two".into()],
+                    ..Default::default()
+                },
+                1,
+                vec![],
+            )
+            .unwrap();
+        let InputBotInlineResult::Result(item) = forms.inline_result(&id).unwrap() else {
+            panic!()
+        };
+        let InputBotInlineMessage::RichMessage(msg) = item.send_message else {
+            panic!()
+        };
+        assert!(matches!(msg.rich_message, InputRichMessage::Markdown(_)));
+        assert!(msg.reply_markup.is_some());
+        forms.render(&id, 1).unwrap();
+        assert!(
+            matches!(forms.rich_content(&id),Some(crate::bot_edits::RichText::Markdown{source}) if source=="# two")
+        );
+        assert!(forms.plain_fallback(&id));
+        assert!(forms.rich_content(&id).is_none());
     }
     #[test]
     fn prepared_inline_snapshot_keeps_callbacks_and_cannot_replace_new_revision() {

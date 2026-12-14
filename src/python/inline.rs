@@ -18,6 +18,8 @@ pub(super) type Request = (String, oneshot::Sender<Result<String>>);
 struct Button {
     text: String,
     #[serde(default)]
+    access: crate::forms::PythonAccess,
+    #[serde(default)]
     appearance: crate::markup::Appearance,
     #[serde(flatten)]
     target: Target,
@@ -53,6 +55,12 @@ enum Target {
 struct Panel {
     text: String,
     rich_html: Option<String>,
+    #[serde(default)]
+    markdown: bool,
+    #[serde(default)]
+    access: crate::forms::PythonAccess,
+    #[serde(default)]
+    on_unload: bool,
     pages: Vec<String>,
     buttons: Vec<Vec<Button>>,
     #[serde(default)]
@@ -69,7 +77,10 @@ impl Panel {
             text: self.text,
             rich_html: self.rich_html,
             pages: self.pages,
-            html: true,
+            html: !self.markdown,
+            markdown: self.markdown,
+            python_access: Some(self.access),
+            python_revision: Some(token),
             ttl_seconds: self.ttl_seconds,
             close_button: self.close_button,
             media: self.media,
@@ -95,7 +106,10 @@ impl Panel {
                     Target::Callback { handle, force_me } => Some(Action::Python {
                         token,
                         handle,
-                        force_me,
+                        access: crate::forms::PythonAccess {
+                            force_me,
+                            ..button.access
+                        },
                     }),
                     Target::Input {
                         handle,
@@ -109,7 +123,10 @@ impl Panel {
                         Some(Action::PythonInput {
                             token,
                             handle,
-                            force_me,
+                            access: crate::forms::PythonAccess {
+                                force_me,
+                                ..button.access
+                            },
                             prompt,
                         })
                     }
@@ -155,7 +172,64 @@ pub(super) async fn deliver(
         .manifest
         .name
         .clone();
-    let screen = serde_json::from_str::<Panel>(payload)?.screen(token)?;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Operation {
+        Change {
+            operation: String,
+            unit: String,
+            panel: Option<Panel>,
+        },
+        Open(Panel),
+    }
+    let panel = match serde_json::from_str(payload)? {
+        Operation::Open(panel) => panel,
+        Operation::Change {
+            operation,
+            unit,
+            panel,
+        } => {
+            let lane = {
+                let forms = ctx.forms.lock().unwrap();
+                ensure!(
+                    forms.python_form(&unit, token),
+                    "form expired or belongs to another module"
+                );
+                forms.callback_lock(&unit)?
+            };
+            // Commands already hold the module lock. Never block a callback holding the lane.
+            let _guard = lane.try_lock().context("form is being edited")?;
+            match operation.as_str() {
+                "edit" => {
+                    let screen = panel.context("missing panel")?.screen(token)?;
+                    if ctx.forms.lock().unwrap().inline_id(&unit).is_none() {
+                        crate::config_ui::wait_inline_id(ctx, &unit).await?;
+                    }
+                    crate::config_ui::edit_unit_locked(ctx, &unit, screen).await?;
+                }
+                "delete" | "unload" => {
+                    if operation == "delete" {
+                        let (chat, id) = ctx
+                            .forms
+                            .lock()
+                            .unwrap()
+                            .destination(&unit)
+                            .context("form message unavailable")?;
+                        let peer = grammers_session::types::PeerId::from_bot_api_dialog_id(chat)
+                            .context("invalid chat")?;
+                        ctx.client
+                            .delete_messages(peer.to_ambient_ref(), &[id])
+                            .await?;
+                    }
+                    ctx.forms.lock().unwrap().remove(&unit);
+                }
+                _ => anyhow::bail!("unknown form operation"),
+            }
+            return Ok(unit);
+        }
+    };
+    let hook = panel.on_unload;
+    let screen = panel.screen(token)?;
     let bot = ctx
         .bot
         .read()
@@ -163,14 +237,37 @@ pub(super) async fn deliver(
         .clone()
         .context("inline bot disconnected")?;
     let id = bot.form_with_allow(ctx, m, screen, vec![]).await?;
-    ctx.forms.lock().unwrap().bind_module(&id, &name)?;
+    let mut forms = ctx.forms.lock().unwrap();
+    forms.bind_module(&id, &name)?;
+    if hook {
+        forms.python_hooks.insert(id.clone(), token);
+    }
     Ok(id)
+}
+
+pub(crate) async fn cleanup(ctx: &Context) {
+    let _guard = ctx.events.lock().await;
+    let expired = ctx.forms.lock().unwrap().expired_hooks();
+    for (unit, token) in expired {
+        if ctx
+            .modules
+            .lock()
+            .unwrap()
+            .python
+            .values()
+            .any(|p| p.token == token)
+            && let Err(error) = super::plugins::call(ctx, "inline_unload", token, &unit, None).await
+        {
+            tracing::warn!(%error,"Python form cleanup failed");
+        }
+        ctx.forms.lock().unwrap().python_hooks.remove(&unit);
+    }
 }
 
 #[derive(Deserialize)]
 struct Outcome {
     edit: Option<Panel>,
-    answer: Option<(String, bool)>,
+    answer: Option<crate::bot_requests::CallbackAnswer>,
     close: Option<String>,
 }
 
@@ -186,12 +283,7 @@ pub(crate) async fn callback(
     unit: &str,
     token: u64,
     handle: u64,
-    force_me: bool,
 ) -> Result<Effect> {
-    ensure!(
-        !force_me || q.sender_id().bare_id_unchecked() == ctx.owner,
-        "owner only"
-    );
     ensure!(
         ctx.modules
             .lock()
@@ -201,7 +293,9 @@ pub(crate) async fn callback(
             .any(|p| p.token == token),
         "module unloaded"
     );
-    let payload = serde_json::to_string(&(unit, handle, crate::botapi::callback_from_native(q)?))?;
+    let query = crate::botapi::callback_from_native(q)?;
+    let query_id = query.id.parse()?;
+    let payload = serde_json::to_string(&(unit, handle, query))?;
     let output = super::plugins::call(ctx, "callback", token, &payload, None).await?;
     let result: Outcome = serde_json::from_str(&output)?;
     let effect = match result.close.as_deref() {
@@ -215,22 +309,25 @@ pub(crate) async fn callback(
             None => Effect::Done,
         },
     };
-    match result.answer {
-        Some((text, true)) => {
-            q.answer().alert(text).send().await?;
-        }
-        Some((text, false)) if !text.is_empty() => {
-            q.answer().text(text).send().await?;
-        }
-        _ => {
-            q.answer().send().await?;
-        }
+    if let Some(answer) = result.answer {
+        let bot = ctx
+            .bot
+            .read()
+            .await
+            .clone()
+            .context("inline bot disconnected")?;
+        bot.bot
+            .answer_callback_query_with_options(query_id, &answer)
+            .await?;
+    } else {
+        q.answer().send().await?;
     }
     Ok(effect)
 }
 
 #[derive(Deserialize)]
 struct Answer {
+    id: Option<String>,
     title: String,
     description: Option<String>,
     thumb: Option<String>,
@@ -248,8 +345,11 @@ fn render_answer(
 ) -> Result<tl::enums::InputBotInlineResult> {
     let screen = answer.panel.screen(token)?;
     let mut result = if screen.buttons.is_empty() && screen.rich_buttons.is_empty() {
+        let result_id = answer
+            .id
+            .unwrap_or_else(|| crate::web::random_token()[..24].to_owned());
         crate::media::inline_result(
-            &crate::web::random_token()[..24],
+            &result_id,
             &answer.title,
             crate::emoji::input(&screen.text).link_preview(false),
             screen.media.as_ref(),
@@ -323,15 +423,52 @@ pub(crate) async fn query(ctx: &Context, q: &InlineQuery, cmd: &str) -> Result<b
     let data = crate::botapi::InlineQuery::from_tl(raw, user)?;
     let payload = serde_json::to_string(&(cmd, data))?;
     let output = super::plugins::call(ctx, "inline_query", token, &payload, None).await?;
-    let results: Vec<Answer> = serde_json::from_str(&output)?;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Response {
+        Simple(Vec<Answer>),
+        Configured {
+            results: Vec<Answer>,
+            options: crate::bot_requests::InlineAnswer,
+        },
+    }
+    let (results, mut options) = match serde_json::from_str(&output)? {
+        Response::Simple(items) => (
+            items,
+            crate::bot_requests::InlineAnswer {
+                cache_time: 0,
+                is_personal: true,
+                ..Default::default()
+            },
+        ),
+        Response::Configured { results, options } => (results, options),
+    };
     ensure!(results.len() <= 50, "too many inline results");
+    let mut ids = std::collections::HashSet::new();
+    for answer in &results {
+        if let Some(id) = &answer.id {
+            ensure!(ids.insert(id), "duplicate inline result ID");
+        }
+    }
     let mut units = vec![];
     let result = async {
         let items = results
             .into_iter()
             .map(|item| render_answer(ctx, token, &name, cmd, raw.user_id, item, &mut units))
             .collect::<Result<Vec<_>>>()?;
-        q.answer(items).private().cache_time(0).send().await?;
+        // An interactive result points at state belonging to this user and module revision.
+        if !units.is_empty() {
+            options.is_personal = true;
+            options.cache_time = 0;
+        }
+        let request = options.request_with_items(raw.query_id, items)?;
+        let bot = ctx
+            .bot
+            .read()
+            .await
+            .clone()
+            .context("inline bot disconnected")?;
+        bot.bot.client.invoke(&request).await?;
         Ok::<_, anyhow::Error>(())
     }
     .await;
@@ -370,7 +507,7 @@ pub(crate) async fn input(ctx: &Context, update: &Update) -> Result<bool> {
     let click = ctx.forms.lock().unwrap().click(key, user);
     let value = value.trim_start();
     let allowed = if let Ok(ref c) = click {
-        matches!(c.action,Action::PythonInput{force_me,..} if !force_me || user==ctx.owner)
+        matches!(c.action, Action::PythonInput { .. })
             && crate::inline::check_click(ctx, c, user).await.is_ok()
     } else {
         false

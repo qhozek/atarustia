@@ -518,6 +518,13 @@ async fn account_loop(mut connection: Connection, context: Arc<Context>) -> Resu
             },
             _=module_updates.tick()=>{let packages=context.modules.lock().unwrap().export();let ctx=context.clone();tasks.submit_unique("module-updates".into(),async move{for (name,url,package) in Registry::updates(packages).await{let hash=match ctx.modules.lock().unwrap().stage(package){Ok(hash)=>hash,Err(_)=>continue};let notified=ctx.db.get("RustModuleUpdates",&name);if notified.as_str()==Some(&hash){continue;}let text=format!("Module update: {name}\n{url}\n{}dlm {url}",ctx.db.prefix());if ctx.client.send_message(grammers_session::types::PeerId::self_user().to_ambient_ref(),text).await.is_ok(){let _=ctx.db.set("RustModuleUpdates",&name,hash);}}}).await;},
             _ = loop_tick.tick() => {
+                #[cfg(feature="python")]
+                if !context.forms.lock().unwrap().expired_hooks().is_empty() {
+                    let ctx=context.clone();
+                    tasks.submit_unique("inline-cleanup".into(), async move {
+                        crate::python::inline::cleanup(&ctx).await;
+                    }).await;
+                }
                 if context.db.has_pending("RustModuleConfigChanges") {
                     let ctx = context.clone();
                     tasks.submit_unique("config-changes".into(), async move {

@@ -320,10 +320,11 @@ class MenuMod(loader.Module):
             with self.assertRaises(ValueError):
                 await click(button, "2")
             effect = await click(button)
-            self.assertEqual(effect["answer"], ["Done", True])
+            self.assertEqual(effect["answer"]["text"], "Done")
+            self.assertTrue(effect["answer"]["show_alert"])
             self.assertEqual(effect["edit"]["text"], "5")
             help_button = effect["edit"]["buttons"][0][0]
-            self.assertEqual((await click(help_button))["answer"], ["OK", False])
+            self.assertEqual((await click(help_button))["answer"]["text"], "OK")
             self.assertEqual((await click(panels[0]["buttons"][1][0]))["close"], "delete")
         finally:
             await run("unload")
@@ -363,6 +364,14 @@ class MenuMod(loader.Module):
         source = (Path(__file__).resolve().parents[1] / "examples/PyPanel.py").read_text(
             encoding="utf-8")
         source += """
+    async def typed_inline_handler(self, query):
+        from ..inline.botapi import (InlineQueryResultArticle, InputTextMessageContent,
+                                     InlineKeyboardMarkup, InlineKeyboardButton)
+        await query.answer([InlineQueryResultArticle(id="one", title="Search",
+            input_message_content=InputTextMessageContent(message_text=query.args),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="More",switch_inline_query_current_chat="typed ")]]))])
+
     async def missing_inline_handler(self, query):
         await query.e404()
 
@@ -381,7 +390,7 @@ class MenuMod(loader.Module):
             return json.loads(await run("inline_query", json.dumps([name, query])))
         info = json.loads(await run("prepare", source))
         try:
-            self.assertEqual(set(info["inline_handlers"]), {"pytext", "alt", "missing"})
+            self.assertEqual(set(info["inline_handlers"]), {"pytext", "alt", "missing", "typed"})
             await run("install")
             await run("command", "pypanel")
             panel = panels[0]
@@ -395,15 +404,90 @@ class MenuMod(loader.Module):
             edit = (await press(edit["buttons"][0][0], value="oops"))["edit"]
             self.assertIn("Введи целое число", edit["rich_html"])
             self.assertIn("<td>123</td>", edit["rich_html"])
+            typed, = await search("typed")
+            self.assertEqual(typed["panel"]["text"], "&lt;hello&gt; world")
+            self.assertEqual(typed["panel"]["buttons"][0][0]["kind"], "switch")
             result, = await search("pytext")
             self.assertEqual(result["panel"]["text"], "<b>&lt;hello&gt; world</b>")
-            self.assertEqual((await search("missing"))[0]["title"], "🚫 404")
+            self.assertEqual((await search("missing"))["results"][0]["title"], "🚫 404")
             article, photo = await search("alt")
             self.assertEqual(photo["panel"]["media"]["kind"], "photo")
             outcome = await press(article["panel"]["buttons"][0][0], unit="article")
-            self.assertEqual(outcome["answer"], ["done", False])
+            self.assertEqual(outcome["answer"]["text"], "done")
         finally:
             await run("unload")
+
+    async def test_inline_lifecycle_markdown_and_options(self):
+        import json
+        from types import SimpleNamespace
+        sys.modules["bridge_telegram"] = api
+        import plugins
+        plugins.configure()
+        panels = []
+        self.transport.inline_ready = True
+        self.transport.inline_form = lambda raw: panels.append(json.loads(raw)) or "m"
+        self.transport.prefix, self.transport.language = "!", "ru"
+        db = SimpleNamespace(get=lambda ns, key, default: default)
+        executor = SimpleNamespace(client=self.client, db=db, tg_id=42)
+        source = """
+from .. import loader
+class MarkdownMod(loader.Module):
+    strings = {"name":"Markdown"}
+    closed = 0
+
+    async def cleanup(self):
+        self.closed += 1
+
+    @loader.command()
+    async def panel(self, message):
+        form = await self.inline.form(message=message, markdown="# Start",
+            on_unload=self.cleanup, always_allow=[101], force_me=True, ttl=20,
+            reply_markup={"text":"A", "callback":self.click, "always_allow":[102]})
+        await form.edit(markdown="**Ready**", reply_markup={"text":"B","callback":self.click})
+
+    async def click(self, call):
+        await call.answer("Done", cache_time=3, url="https://example.org")
+        await call.edit(markdown="# Last", always_allow=[], force_me=False)
+
+    @loader.inline_handler()
+    async def nextpage(self, query):
+        await query.answer([{"message":query.offset}], cache_time=5, is_personal=True,
+                           next_offset="3", switch_pm_text="More", switch_pm_parameter="more")
+"""
+        async def run(action, arg=""):
+            return await plugins.dispatch(executor, action, 92, arg, self.msg)
+        await run("prepare",source)
+        try:
+            await run("install")
+            await run("command","panel")
+            first, change = panels
+            self.assertTrue(first["markdown"] and first["on_unload"])
+            self.assertEqual(first["buttons"][0][0]["access"]["always_allow"], [102])
+            self.assertEqual(change["operation"], "edit")
+            updated = change["panel"]
+            self.assertTrue(updated["access"]["force_me"])
+            self.assertEqual(updated["access"]["always_allow"], [101])
+            button = updated["buttons"][0][0]
+            args = ["m",button["handle"],dict(id="1", from_user=dict(id=42))]
+            result = json.loads(await run("callback",json.dumps(args)))
+            self.assertEqual(result["answer"]["cache_time"],3)
+            self.assertEqual(result["edit"]["access"]["always_allow"],[])
+            self.assertFalse(result["edit"]["access"]["force_me"])
+            query = dict(id="1",from_user=dict(id=42),query="nextpage",offset="2")
+            raw = await run("inline_query",json.dumps(["nextpage",query]))
+            answer = json.loads(raw)
+            self.assertEqual(answer["options"]["next_offset"],"3")
+            self.assertEqual(answer["options"]["button"]["parameter"],"more")
+            self.assertEqual(answer["results"][0]["panel"]["text"],"2")
+            instance = plugins._instances[(42,92)][0]
+            await run("inline_unload","m")
+            await run("inline_unload","m")
+            self.assertEqual(instance.closed,1)
+            self.assertFalse(instance.inline.handlers)
+            await run("command","panel")
+        finally:
+            await run("unload")
+        self.assertEqual(instance.closed,2)
 
     async def test_history(self):
         history = await self.client.get_messages(23, limit=1)

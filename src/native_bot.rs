@@ -1170,6 +1170,21 @@ impl NativeBot {
         media: Option<&crate::media::Media>,
         rich: Option<&str>,
     ) -> Result<()> {
+        self.edit_inline_form(
+            id,
+            message,
+            media,
+            rich.map(|s| crate::bot_edits::RichText::Html { source: s.into() }),
+        )
+        .await
+    }
+    pub(crate) async fn edit_inline_form(
+        &self,
+        id: &str,
+        message: InputMessage,
+        media: Option<&crate::media::Media>,
+        rich: Option<crate::bot_edits::RichText>,
+    ) -> Result<()> {
         let id = crate::file_id::decode_inline_id(id)?;
         anyhow::ensure!(
             rich.is_none() || media.is_none(),
@@ -1180,7 +1195,6 @@ impl NativeBot {
         } else {
             None
         };
-        let rich = rich.map(|s| crate::bot_edits::RichText::Html { source: s.into() });
         let mut request = crate::bot_edits::inline(id.clone(), message, rich.as_ref(), media)?;
         if let Some(rich) = &mut request.rich_message {
             crate::rich_media::prepare_screen(&self.client, rich).await?;
@@ -1406,9 +1420,21 @@ impl NativeBot {
         message: InputMessage,
         rich: Option<String>,
     ) -> Result<()> {
+        self.edit_callback_form(
+            query,
+            message,
+            rich.map(|source| crate::bot_edits::RichText::Html { source }),
+        )
+        .await
+    }
+    pub(crate) async fn edit_callback_form(
+        &self,
+        query: &CallbackQuery,
+        message: InputMessage,
+        rich: Option<crate::bot_edits::RichText>,
+    ) -> Result<()> {
         let _ = query.answer().send().await;
         if let tl::enums::Update::InlineBotCallbackQuery(q) = &query.raw {
-            let rich = rich.map(|source| crate::bot_edits::RichText::Html { source });
             let mut request =
                 crate::bot_edits::inline(q.msg_id.clone(), message, rich.as_ref(), None)?;
             if let Some(rich) = &mut request.rich_message {
@@ -1426,12 +1452,8 @@ impl NativeBot {
                 .await
                 .map_err(anyhow::Error::from_boxed)?
                 .context("callback peer missing")?;
-            let mut request = crate::bot_edits::rich(
-                peer,
-                q.msg_id,
-                &crate::bot_edits::RichText::Html { source },
-                content.reply_markup,
-            )?;
+            let mut request =
+                crate::bot_edits::rich(peer, q.msg_id, &source, content.reply_markup)?;
             if let Some(rich) = &mut request.rich_message {
                 crate::rich_media::prepare_screen(&self.client, rich).await?;
             }

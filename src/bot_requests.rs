@@ -596,6 +596,14 @@ impl InlineAnswer {
         id: i64,
         results: &[crate::botapi::InlineResult],
     ) -> Result<tl::functions::messages::SetInlineBotResults> {
+        self.request_with_items(id, crate::botapi::inline_results(results)?)
+    }
+    pub(crate) fn request_with_items(
+        &self,
+        id: i64,
+        results: Vec<tl::enums::InputBotInlineResult>,
+    ) -> Result<tl::functions::messages::SetInlineBotResults> {
+        ensure!(results.len() <= 50, "inline answer exceeds 50 results");
         ensure!(
             (0..=86400).contains(&self.cache_time),
             "invalid inline cache time"
@@ -648,7 +656,6 @@ impl InlineAnswer {
                 }
             }
         }
-        let results = crate::botapi::inline_results(results)?;
         let gallery = self.gallery.unwrap_or(
             !results.is_empty()
                 && results.iter().all(|r| match r {

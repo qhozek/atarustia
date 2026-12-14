@@ -1600,11 +1600,7 @@ pub fn fast_config(
     Ok(updates.join("\n"))
 }
 
-pub(crate) async fn edit_unit(
-    ctx: &crate::commands::Context,
-    unit: &str,
-    screen: Screen,
-) -> Result<()> {
+pub(crate) async fn wait_inline_id(ctx: &crate::commands::Context, unit: &str) -> Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
         if ctx.forms.lock().unwrap().inline_id(unit).is_some() {
@@ -1616,6 +1612,15 @@ pub(crate) async fn edit_unit(
         );
         tokio::select! {_=ctx.stop.cancelled()=>anyhow::bail!("account stopped"),_=tokio::time::sleep(std::time::Duration::from_millis(50))=>{}}
     }
+    Ok(())
+}
+
+pub(crate) async fn edit_unit(
+    ctx: &crate::commands::Context,
+    unit: &str,
+    screen: Screen,
+) -> Result<()> {
+    wait_inline_id(ctx, unit).await?;
     let callback_lock = ctx.forms.lock().unwrap().callback_lock(unit)?;
     let _lane = callback_lock.lock().await;
     edit_unit_locked(ctx, unit, screen).await
@@ -1633,7 +1638,7 @@ pub(crate) async fn edit_unit_locked(
         let body = forms.replace(unit, screen)?;
         (
             body,
-            forms.rich_source(unit),
+            forms.rich_content(unit),
             forms
                 .inline_id(unit)
                 .context("inline result ID has not arrived")?,
@@ -1647,11 +1652,7 @@ pub(crate) async fn edit_unit_locked(
         .context("inline bot unavailable")?;
     let (mut body, mut rich) = (body, rich);
     loop {
-        match bot
-            .bot
-            .edit_inline_message(&id, body, None, rich.as_deref())
-            .await
-        {
+        match bot.bot.edit_inline_form(&id, body, rich.clone()).await {
             Ok(_) => break,
             Err(error) if rich.is_some() && crate::rich_html::rejected_api(&error) => {
                 let mut forms = ctx.forms.lock().unwrap();
@@ -1659,7 +1660,7 @@ pub(crate) async fn edit_unit_locked(
                     return Err(error.into());
                 }
                 body = forms.render(unit, 0)?;
-                rich = forms.rich_source(unit);
+                rich = forms.rich_content(unit);
             }
             Err(error) => return Err(error.into()),
         }

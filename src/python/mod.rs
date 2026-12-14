@@ -91,6 +91,8 @@ fn load(py: Python<'_>, root: PathBuf) -> PyResult<Py<PyAny>> {
     PyModule::from_code(py, &telegram, c"telegram.py", c"bridge_telegram")?;
     let screens = CString::new(include_str!("bridge_screens.py")).unwrap();
     PyModule::from_code(py, &screens, c"bridge_screens.py", c"bridge_screens")?;
+    let api = CString::new(include_str!("bridge_botapi.py")).unwrap();
+    PyModule::from_code(py, &api, c"bridge_botapi.py", c"bridge_botapi")?;
     let inline = CString::new(include_str!("bridge_inline.py")).unwrap();
     PyModule::from_code(py, &inline, c"bridge_inline.py", c"bridge_inline")?;
     let plugins = CString::new(include_str!("plugins.py")).unwrap();

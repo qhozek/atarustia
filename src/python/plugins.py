@@ -99,7 +99,7 @@ async def answer_file(message, file, caption=None, **options):
 async def answer(message, response="", *, markdown=None, reply_markup=None, **options):
     if isinstance(message, list):
         message = message[0]
-    if isinstance(message, ui.InlineCall):
+    if isinstance(message, ui.InlineMessage):
         return await message.edit(response, reply_markup, markdown=markdown, **options)
     if reply_markup:
         return await ui.current.get().form(response, message, reply_markup, markdown=markdown, **options)
@@ -446,6 +446,9 @@ def configure():
     inline_types = package("ataraxia.inline.types", InlineCall=ui.InlineCall, InlineMessage=ui.InlineMessage, InlineQuery=ui.InlineQuery)
     inline = package("ataraxia.inline", __path__=[], types=inline_types, InlineManager=ui.InlineManager,
                      InlineCall=ui.InlineCall, InlineMessage=ui.InlineMessage, InlineQuery=ui.InlineQuery)
+    inline.botapi = sys.modules["ataraxia.inline.botapi"] = ui.botapi
+    inline.botapi.InlineQuery = ui.InlineQuery
+    inline.botapi.CallbackQuery = ui.InlineCall
     inline.screens = sys.modules["ataraxia.inline.screens"] = ui.screens
     modules = package("ataraxia.modules", __path__=[])
     libraries = package("ataraxia.libraries", __path__=[])
@@ -692,7 +695,12 @@ async def dispatch(executor, action, token, source, message):
 
 
 async def invoke_handler(instance, commands, watchers, action, source, message):
-    if action == "unload":
+    if action == "inline_unload":
+        await instance.inline.unload(source)
+    elif action == "unload":
+        for unit in list(instance.inline.hooks):
+            with contextlib.suppress(Exception):
+                await instance.inline.unload(unit)
         await hook(instance, "on_unload")
     elif action in ("install", "restore"):
         if action == "install":
