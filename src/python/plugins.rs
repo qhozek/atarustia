@@ -100,14 +100,16 @@ impl Plugin {
     }
 }
 
-async fn call(
+pub(super) async fn call(
     ctx: &Context,
     action: &'static str,
     token: u64,
     source: &str,
     msg: Option<MessageData>,
 ) -> Result<String> {
-    Ok(call_with_events(ctx, action, token, source, msg).await?.0)
+    Ok(call_with_events(ctx, action, token, source, msg, None)
+        .await?
+        .0)
 }
 
 async fn call_with_events(
@@ -116,9 +118,10 @@ async fn call_with_events(
     token: u64,
     source: &str,
     msg: Option<MessageData>,
+    origin: Option<&Message>,
 ) -> Result<(String, u8)> {
-    let (output, events) = submit(ctx, action, token, source, msg, None).await?;
-    if matches!(action, "watch" | "edited" | "command")
+    let (output, events) = submit(ctx, action, token, source, msg, None, origin).await?;
+    if matches!(action, "watch" | "edited" | "command" | "callback")
         && let Some(p) = ctx
             .modules
             .lock()
@@ -193,7 +196,7 @@ async fn install_source(
         } else {
             "install"
         };
-        let (status, events) = call_with_events(ctx, action, token, "", None).await?;
+        let (status, events) = call_with_events(ctx, action, token, "", None, None).await?;
         plugin.events = events;
         if !status.is_empty() {
             plugin.suspended = Some(
@@ -230,6 +233,7 @@ async fn install_source(
             .python
             .insert(name.clone(), plugin);
         if let Some(old) = old {
+            ctx.forms.lock().unwrap().invalidate_module(&name);
             release(ctx, old.token).await;
         }
         Ok(name)
@@ -257,6 +261,9 @@ pub async fn startup(ctx: &Context) {
     };
     let mut paths: Vec<_> = files.flatten().map(|f| f.path()).collect();
     paths.sort();
+    // The bot signs in concurrently with plugin restoration. Share a single grace
+    // period across scoped modules and never wait for ordinary modules.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
     for path in paths {
         let is_saved = path
             .file_stem()
@@ -267,7 +274,21 @@ pub async fn startup(ctx: &Context) {
         }
         let result = async {
             let bytes = storage::read_bounded(&path, LIMIT as u64)?;
-            install(ctx, std::str::from_utf8(&bytes)?, Some(path)).await
+            let source = std::str::from_utf8(&bytes)?;
+            if source.lines().any(|line| {
+                line.trim()
+                    .strip_prefix('#')
+                    .and_then(|s| s.trim().strip_prefix("scope:"))
+                    .is_some_and(|s| s.trim() == "inline")
+            }) {
+                while tokio::time::Instant::now() < deadline && ctx.bot.read().await.is_none() {
+                    tokio::select! {
+                        _ = ctx.stop.cancelled() => bail!("module startup cancelled"),
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+                    }
+                }
+            }
+            install(ctx, source, Some(path)).await
         }
         .await;
         if let Err(error) = result {
@@ -336,6 +357,10 @@ pub async fn remove(ctx: &Context, name: &str) -> Result<Option<String>> {
     std::fs::remove_file(p.path(ctx))?;
     forget_origin(&p.path(ctx));
     ctx.modules.lock().unwrap().python.remove(&p.manifest.name);
+    ctx.forms
+        .lock()
+        .unwrap()
+        .invalidate_module(&p.manifest.name);
     release(ctx, p.token).await;
     Ok(Some(p.manifest.name))
 }
@@ -355,6 +380,10 @@ pub async fn clear_locked(ctx: &Context, delete: bool) -> Result<()> {
             forget_origin(&p.path(ctx));
         }
         ctx.modules.lock().unwrap().python.remove(&p.manifest.name);
+        ctx.forms
+            .lock()
+            .unwrap()
+            .invalidate_module(&p.manifest.name);
         release(ctx, p.token).await;
     }
     Ok(())
@@ -373,7 +402,8 @@ pub async fn command(
         p.token == revision,
         "module changed during permission check"
     );
-    let config = call(ctx, "command", p.token, name, Some(snapshot(m))).await?;
+    let (config, _) =
+        call_with_events(ctx, "command", p.token, name, Some(snapshot(m)), Some(m)).await?;
     drop(_guard);
     if !config.is_empty() {
         ensure!(

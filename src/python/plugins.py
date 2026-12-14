@@ -16,6 +16,7 @@ import sys
 import types
 
 import bridge_telegram as telegram
+import bridge_inline as ui
 
 _instances = {}
 
@@ -98,8 +99,10 @@ async def answer_file(message, file, caption=None, **options):
 async def answer(message, response="", *, markdown=None, reply_markup=None, **options):
     if isinstance(message, list):
         message = message[0]
+    if isinstance(message, ui.InlineCall):
+        return await message.edit(response, reply_markup, markdown=markdown, **options)
     if reply_markup:
-        raise NotImplementedError("reply_markup requires the inline bridge")
+        return await ui.current.get().form(response, message, reply_markup, markdown=markdown, **options)
     edit = message.out and not message.via_bot_id and not message.fwd_from
     if edit:
         options.pop("reply_to", None)
@@ -440,14 +443,19 @@ def configure():
                     get_args=get_args, escape_html=lambda text: html.escape(str(text), quote=False),
                     get_chat_id=lambda message: telegram.utils.resolve_id(message.chat_id)[0],
                     get_entity_id=lambda entity: telegram.utils.get_peer_id(entity, add_mark=False))
+    inline_types = package("ataraxia.inline.types", InlineCall=ui.InlineCall, InlineMessage=ui.InlineMessage)
+    inline = package("ataraxia.inline", __path__=[], types=inline_types, InlineManager=ui.InlineManager,
+                     InlineCall=ui.InlineCall, InlineMessage=ui.InlineMessage)
     modules = package("ataraxia.modules", __path__=[])
     libraries = package("ataraxia.libraries", __path__=[])
-    package("ataraxia", __path__=[], modules=modules, libraries=libraries, loader=loader, utils=utils,
+    package("ataraxia", __path__=[], modules=modules, inline=inline, libraries=libraries, loader=loader, utils=utils,
             validators=validators)
 
 
 def bind(instance, executor):
     instance.client = instance._client = executor.client
+    if not hasattr(instance, "inline"):
+        instance.inline = ui.InlineManager(instance)
     instance.db = instance._db = executor.db
     instance.tg_id = instance._tg_id = executor.tg_id
     lang = executor.client._bridge.language.split()[0]
@@ -519,7 +527,7 @@ async def matches(message, flags, prefix):
     return True
 
 
-def preflight(source):
+def preflight(source, inline_ready=True):
     """Only real, standalone comments can request packages. Never execute source here."""
     missing = []
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
@@ -529,8 +537,8 @@ def preflight(source):
         value = value.strip()
         if tag == "scope" and value == "ffmpeg" and not shutil.which("ffmpeg"):
             raise LoadError("ffmpeg_required")
-        if tag == "scope" and value == "inline":
-            raise LoadError("module requires Python inline forms, not yet supported")
+        if tag == "scope" and value == "inline" and not inline_ready:
+            raise LoadError("module requires a connected inline bot")
         if tag == "packages" and value:
             raise LoadError(f"system dependencies require manual review: {value}")
         if tag != "requires" or not value:
@@ -567,7 +575,7 @@ def dependency_plan(source):
 
 async def prepare(key, source, executor, origin="<file>"):
     importlib.invalidate_caches()
-    if missing := preflight(source):
+    if missing := preflight(source, getattr(executor.client._bridge, "inline_ready", False)):
         raise LoadError("missing dependency in ATARUSTIA_PYTHON: " + ", ".join(missing))
     name = f"ataraxia.modules._external_{key[0]}_{key[1]}"
     mod = package(name, __package__="ataraxia.modules", __file__=name + ".py")
@@ -654,10 +662,15 @@ async def dispatch(executor, action, token, source, message):
             await config.flush()
         permitted = action in ("install", "restore") or bool(
             message and message.out and message.sender_id == executor.tg_id)
+        handles = getattr(executor.client._bridge, "inline_handles", None)
+        if handles is not None:
+            instance.inline.retain(handles)
+        manager = ui.current.set(instance.inline)
         scope = _can_invoke.set(permitted)
         try:
             result = await invoke_handler(instance, commands, watchers, action, source, message)
         finally:
+            ui.current.reset(manager)
             _can_invoke.reset(scope)
         if config is not None:
             await config.flush()
@@ -681,6 +694,8 @@ async def invoke_handler(instance, commands, watchers, action, source, message):
             commands.clear()
             watchers.clear()
             return str(exc) or "SelfSuspend"
+    elif action == "callback":
+        return await instance.inline.dispatch(source)
     elif action == "command":
         instance._command_message = message
         instance._config_target = None

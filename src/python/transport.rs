@@ -139,6 +139,23 @@ impl Bridge {
         crate::original::text(self.language.starts_with("en"), "translations", "too_long")
     }
 
+    fn inline_form(&self, py: Python<'_>, payload: String) -> PyResult<String> {
+        let forms = self
+            .forms
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("forms require a command message"))?;
+        self.wait(py, async {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            forms
+                .send((payload, tx))
+                .await
+                .map_err(|_| PyRuntimeError::new_err("expired form"))?;
+            rx.await
+                .map_err(|_| PyRuntimeError::new_err("expired form"))?
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        })
+    }
+
     fn mark_invoked(&self, chat: i64, id: i32) -> PyResult<()> {
         if self.cancelled() {
             return Err(PyRuntimeError::new_err("expired invocation"));

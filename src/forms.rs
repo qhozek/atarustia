@@ -12,6 +12,13 @@ use std::{
 pub enum Action {
     #[serde(skip)]
     Control(crate::control_ui::Control),
+    #[cfg(feature = "python")]
+    #[serde(skip)]
+    Python {
+        token: u64,
+        handle: u64,
+        force_me: bool,
+    },
     Account {
         ticket: String,
         operation: crate::accounts::Operation,
@@ -465,6 +472,16 @@ impl Forms {
             .context("form expired")?
             .callback_lock
             .clone())
+    }
+    #[cfg(feature = "python")]
+    pub(crate) fn python_handles(&self, revision: u64) -> Vec<u64> {
+        self.callbacks
+            .values()
+            .filter_map(|(_, action)| match action {
+                Action::Python { token, handle, .. } if *token == revision => Some(*handle),
+                _ => None,
+            })
+            .collect()
     }
     pub fn clear(&mut self) {
         *self = Self::default();

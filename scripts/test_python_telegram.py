@@ -258,6 +258,96 @@ class CallerMod(loader.Module):
             await run("unload")
         self.assertNotIn((42, 1), plugins._instances)
 
+    async def test_inline_module(self):
+        import json
+        from types import SimpleNamespace
+        sys.modules["bridge_telegram"] = api
+        import plugins
+        plugins.configure()
+        panels = []
+        def deliver(payload):
+            panels.append(json.loads(payload))
+            return str(len(panels))
+
+        self.transport.inline_form = deliver
+        self.transport.prefix = "!"
+        self.transport.language = "ru"
+        db = SimpleNamespace(get=lambda ns, key, default: default)
+        executor = SimpleNamespace(client=self.client, db=db, tg_id=42)
+        source = """
+# scope: inline
+from .. import loader, utils
+from ..inline.types import InlineCall, InlineMessage
+
+class MenuMod(loader.Module):
+    strings = {"name": "Menu"}
+
+    @loader.command()
+    async def menu(self, message):
+        assert self.inline.init_complete
+        form = await utils.answer(message, "Counter", reply_markup=[
+            [{"text": "+", "callback": self.press, "args": (2,),
+              "kwargs": {"by": 3}, "style": "primary", "force_me": True}],
+            [{"text": "Close", "action": "close"}]])
+        assert isinstance(form, InlineMessage)
+        await self.inline.list(message, ["one", "two"], ttl=90)
+        await self.inline.gallery(message, ["https://example.org/a.jpg", "https://example.org/b.jpg"])
+
+    async def press(self, call: InlineCall, value, *, by):
+        assert call.from_user.id == 42 and not hasattr(call, "chat_id")
+        await call.answer("Done", show_alert=True)
+        await call.edit(str(value + by), reply_markup={"text":"Help","action":"answer","message":"OK"})
+"""
+        async def run(action, arg=""):
+            return await plugins.dispatch(executor, action, 77, arg, self.msg)
+        with self.assertRaises(plugins.LoadError):
+            await run("prepare", source)
+        self.transport.inline_ready = True
+        await run("prepare", source)
+        try:
+            await run("install")
+            await run("command", "menu")
+            button = panels[0]["buttons"][0][0]
+            self.assertTrue(button["force_me"])
+            self.assertEqual(button["appearance"]["style"], "primary")
+            self.assertEqual(panels[1]["pages"], ["one", "two"])
+            self.assertEqual(panels[1]["ttl_seconds"], 90)
+            self.assertEqual(len(panels[2]["gallery"]), 2)
+            async def click(button, unit="1"):
+                query = dict(id="123", from_user=dict(id=42))
+                data = json.dumps([unit, button["handle"], query])
+                return json.loads(await run("callback", data))
+            with self.assertRaises(ValueError):
+                await click(button, "2")
+            effect = await click(button)
+            self.assertEqual(effect["answer"], ["Done", True])
+            self.assertEqual(effect["edit"]["text"], "5")
+            help_button = effect["edit"]["buttons"][0][0]
+            self.assertEqual((await click(help_button))["answer"], ["OK", False])
+            self.assertEqual((await click(panels[0]["buttons"][1][0]))["close"], "delete")
+        finally:
+            await run("unload")
+        with self.assertRaises(KeyError):
+            await click(button)
+
+        panels.clear()
+        source = (Path(__file__).resolve().parents[1] / "examples/PyMenu.py").read_text(
+            encoding="utf-8")
+        await run("prepare", source)
+        try:
+            await run("install")
+            await run("command", "pymenu")
+            self.transport.inline_handles = [1, 2, 3]
+            edit = (await click(panels[0]["buttons"][0][1]))["edit"]
+            self.assertTrue(edit["text"].endswith("1"))
+            self.transport.inline_handles = [4, 5, 6]
+            with self.assertRaises(KeyError):
+                await click(panels[0]["buttons"][0][1])
+            edit = (await click(edit["buttons"][0][0]))["edit"]
+            self.assertTrue(edit["text"].endswith("0"))
+        finally:
+            await run("unload")
+
     async def test_history(self):
         history = await self.client.get_messages(23, limit=1)
         self.assertEqual(history[0].message, "prior")

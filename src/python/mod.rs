@@ -1,5 +1,6 @@
 //! Owner-only CPython executor. One interpreter thread for the process, no session duplication.
 mod initialize;
+pub(crate) mod inline;
 pub(crate) mod plugins;
 mod transport;
 use grammers_client::tl::Serializable;
@@ -51,6 +52,11 @@ struct Bridge {
     seen: Arc<std::sync::Mutex<crate::dispatcher::Seen>>,
     libraries: PathBuf,
     allow_library_fetch: bool,
+    #[pyo3(get)]
+    inline_ready: bool,
+    #[pyo3(get)]
+    inline_handles: Option<Vec<u64>>,
+    forms: Option<mpsc::Sender<inline::Request>>,
     client: Client,
     peer_cache: Arc<grammers_session::storages::ErasedSession>,
     db: Arc<Database>,
@@ -81,6 +87,8 @@ fn load(py: Python<'_>, root: PathBuf) -> PyResult<Py<PyAny>> {
     PyModule::from_code(py, &evaluator, c"evaluator.py", c"bridge_eval")?;
     let telegram = CString::new(include_str!("telegram.py")).unwrap();
     PyModule::from_code(py, &telegram, c"telegram.py", c"bridge_telegram")?;
+    let inline = CString::new(include_str!("bridge_inline.py")).unwrap();
+    PyModule::from_code(py, &inline, c"bridge_inline.py", c"bridge_inline")?;
     let plugins = CString::new(include_str!("plugins.py")).unwrap();
     PyModule::from_code(py, &plugins, c"plugins.py", c"bridge_plugins")?;
     let source = CString::new(include_str!("runtime.py")).unwrap();
@@ -161,7 +169,7 @@ async fn evaluate(
         message.4 && message.2 == Some(ctx.owner),
         "Python requires the account owner"
     );
-    let (output, _) = submit(ctx, "eval", 0, source, Some(message), reply).await?;
+    let (output, _) = submit(ctx, "eval", 0, source, Some(message), reply, None).await?;
     let redact = |value| ctx.logs.redact(crate::output::censor(value, &ctx.secrets));
     Ok(Evaluation {
         source: redact(output.source),
@@ -178,6 +186,7 @@ async fn submit(
     source: &str,
     message: Option<MessageData>,
     reply: Option<MessageData>,
+    origin: Option<&Message>,
 ) -> Result<(Evaluation, u8)> {
     let queue = sender()?;
     let cancel = if matches!(action, "unload" | "discard") {
@@ -199,7 +208,9 @@ async fn submit(
         .values()
         .map(|p| p.token)
         .collect();
-    let (result, rx) = oneshot::channel();
+    let (result, mut rx) = oneshot::channel();
+    let (forms, mut requests) = mpsc::channel::<inline::Request>(1);
+    let inline_ready = ctx.bot.read().await.is_some();
     queue
         .try_send(Job {
             bridge: Bridge {
@@ -210,6 +221,10 @@ async fn submit(
                 seen: ctx.seen.clone(),
                 libraries: plugins::directory(ctx).join("libraries"),
                 allow_library_fetch: action == "install",
+                inline_ready,
+                inline_handles: matches!(action, "command" | "callback")
+                    .then(|| ctx.forms.lock().unwrap().python_handles(token)),
+                forms: origin.map(|_| forms),
                 client: ctx.client.clone(),
                 peer_cache: ctx.peer_cache.clone(),
                 db: ctx.db.clone(),
@@ -225,9 +240,20 @@ async fn submit(
             result,
         })
         .map_err(|_| anyhow!("Python worker busy or unavailable"))?;
+    let run = async {
+        loop {
+            tokio::select! {
+                result = &mut rx => return result,
+                Some((payload,response)) = requests.recv(), if origin.is_some() => {
+                    let result = inline::deliver(ctx,origin.unwrap(),token,&payload).await;
+                    let _ = response.send(result);
+                }
+            }
+        }
+    };
     let output = tokio::select! {
         _ = cancel.cancelled() => anyhow::bail!("Python evaluation cancelled"),
-        received = tokio::time::timeout(Duration::from_secs(30), rx) => received
+        received = tokio::time::timeout(Duration::from_secs(30), run) => received
             .map_err(|_| anyhow!("Python timeout; synchronous code may still be running"))???,
     };
     Ok(output)

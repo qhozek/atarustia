@@ -48,6 +48,14 @@ impl BotHandle {
                 let permission = module
                     .map(|(_, c)| c.permission)
                     .unwrap_or_else(|| context.permission(&name));
+                #[cfg(feature = "python")]
+                let (module_name, permission) = context
+                    .modules
+                    .lock()
+                    .unwrap()
+                    .python_module(&name)
+                    .map(|(name, permission, _)| (Some(name), permission))
+                    .unwrap_or((module_name, permission));
                 context.forms.lock().unwrap().set_gate(
                     &id,
                     crate::forms::Gate {
@@ -879,11 +887,54 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                     return crate::update_flow::callback(context, &q, click.unit, click.action)
                         .await;
                 }
-                if matches!(click.action, Action::Close) {
+                // Keep the new Python bindings alive until the keyboard is committed
+                // or rolled back. Another command may prune bindings from its snapshot.
+                #[cfg(feature = "python")]
+                let _python_guard = if matches!(click.action, Action::Python { .. }) {
+                    Some(context.events.lock().await)
+                } else {
+                    None
+                };
+                #[cfg(feature = "python")]
+                let python_edit = if let Action::Python {
+                    token,
+                    handle,
+                    force_me,
+                } = &click.action
+                {
+                    use crate::python::inline::{Effect, callback};
+                    match callback(context, &q, &click.unit, *token, *handle, *force_me).await {
+                        Ok(Effect::Done) => return Ok(()),
+                        Ok(Effect::Edit(screen)) => Some(screen),
+                        Ok(Effect::Close) => None,
+                        Err(err) => {
+                            let _ = q
+                                .answer()
+                                .alert(
+                                    crate::emoji::parse(&context.original(
+                                        "$inline",
+                                        "invoke_failed",
+                                        &[],
+                                    ))
+                                    .0,
+                                )
+                                .send()
+                                .await;
+                            return Err(err);
+                        }
+                    }
+                } else {
+                    None
+                };
+                #[cfg(feature = "python")]
+                let python_close =
+                    matches!(click.action, Action::Python { .. }) && python_edit.is_none();
+                #[cfg(not(feature = "python"))]
+                let python_close = false;
+                if python_close || matches!(click.action, Action::Close) {
                     let target = {
                         let forms = context.forms.lock().unwrap();
-                        forms
-                            .configuration(&click.unit)
+                        (python_close || forms.configuration(&click.unit))
                             .then(|| forms.destination(&click.unit))
                             .flatten()
                     };
@@ -940,6 +991,8 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                 let edit = crate::forms::Edit::begin(&context.forms, &click.unit)?;
                 let result = async {
                 let message = match click.action {
+                    #[cfg(feature="python")]
+                    Action::Python {..} => context.forms.lock().unwrap().replace(&click.unit,*python_edit.context("missing callback edit")?)?,
                     Action::Account { .. } => {
                         unreachable!("account actions were handled before delegation")
                     }
