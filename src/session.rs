@@ -1,10 +1,7 @@
 //! Rust session format is deliberately distinct from Python's ATBINC1 container.
 //! Authentication data never goes through a plaintext temporary file.
 use crate::storage::atomic_write;
-use aes_gcm::{
-    Aes256Gcm, KeyInit, Nonce,
-    aead::{Aead, Payload},
-};
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::AeadInPlace};
 use anyhow::{Context, Result, bail, ensure};
 use grammers_session::{
     BoxFuture, Session, SessionData,
@@ -21,6 +18,8 @@ use std::{
 use zeroize::Zeroizing;
 
 const MAGIC: &[u8; 8] = b"ATRUST1\0";
+const HEADER: usize = MAGIC.len() + 12;
+const TAG: usize = 16;
 const MAX_SESSION: u64 = 32 * 1024 * 1024;
 pub struct MasterKey(Zeroizing<[u8; 32]>);
 impl MasterKey {
@@ -56,38 +55,94 @@ impl MasterKey {
         Ok(Self(key))
     }
     pub fn seal(&self, bytes: &[u8]) -> Result<Vec<u8>> {
+        self.seal_with(bytes.len(), |out| {
+            out.extend_from_slice(bytes);
+            Ok(())
+        })
+    }
+
+    fn seal_with(
+        &self,
+        estimate: usize,
+        write: impl FnOnce(&mut Vec<u8>) -> Result<()>,
+    ) -> Result<Vec<u8>> {
         let cipher = Aes256Gcm::new_from_slice(self.0.as_ref()).expect("32-byte key");
         let mut nonce = [0; 12];
         rand::rngs::OsRng.fill_bytes(&mut nonce);
-        let encrypted = cipher
-            .encrypt(
-                Nonce::from_slice(&nonce),
-                Payload {
-                    msg: bytes,
-                    aad: MAGIC,
-                },
-            )
+        // Keep the existing MAGIC | nonce | ciphertext | tag layout. Protect
+        // the staging buffer on every error path until encryption succeeds.
+        let mut buf = Zeroizing::new(Vec::with_capacity(estimate + HEADER + TAG));
+        buf.extend_from_slice(MAGIC);
+        buf.extend_from_slice(&nonce);
+        write(&mut buf)?;
+        let tag = cipher
+            .encrypt_in_place_detached(Nonce::from_slice(&nonce), MAGIC, &mut buf[HEADER..])
             .map_err(|_| anyhow::anyhow!("session encryption failed"))?;
-        Ok([MAGIC.as_slice(), &nonce, &encrypted].concat())
+        buf.extend_from_slice(&tag);
+        Ok(std::mem::take(&mut *buf))
     }
+
+    fn seal_session(&self, data: &SessionData) -> Result<Vec<u8>> {
+        let estimate = (4096 + data.peer_infos.len() * 96 + data.updates_state.channels.len() * 48)
+            .min(MAX_SESSION as usize);
+        self.seal_with(estimate, |buf| {
+            serde_json::to_writer(buf, &SnapshotRef(data))?;
+            Ok(())
+        })
+    }
+
     pub fn open(&self, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let mut buf = Zeroizing::new(bytes.to_vec());
+        self.decrypt(&mut buf)?;
+        let end = buf.len() - TAG;
+        buf.truncate(end);
+        buf.drain(..HEADER);
+        Ok(buf)
+    }
+
+    fn decrypt<'a>(&self, bytes: &'a mut [u8]) -> Result<&'a [u8]> {
         ensure!(
-            bytes.len() >= 36 && bytes.starts_with(MAGIC),
+            bytes.len() >= HEADER + TAG && bytes.starts_with(MAGIC),
             "not a Rust atarustia session (Python sessions require a new login)"
         );
         let cipher = Aes256Gcm::new_from_slice(self.0.as_ref()).expect("32-byte key");
-        let plain = cipher
-            .decrypt(
-                Nonce::from_slice(&bytes[8..20]),
-                Payload {
-                    msg: &bytes[20..],
-                    aad: MAGIC,
-                },
+        let (header, body) = bytes.split_at_mut(HEADER);
+        let (data, tag) = body.split_at_mut(body.len() - TAG);
+        cipher
+            .decrypt_in_place_detached(
+                Nonce::from_slice(&header[MAGIC.len()..]),
+                MAGIC,
+                data,
+                aes_gcm::Tag::from_slice(tag),
             )
             .map_err(|_| {
                 anyhow::anyhow!("session authentication failed: wrong key or damaged file")
             })?;
-        Ok(Zeroizing::new(plain))
+        Ok(data)
+    }
+}
+
+// Stream map values as arrays without duplicating all peers and updates.
+struct SnapshotRef<'a>(&'a SessionData);
+impl Serialize for SnapshotRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        struct Values<I>(I);
+        impl<I: Iterator + Clone> Serialize for Values<I>
+        where
+            I::Item: Serialize,
+        {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_seq(self.0.clone())
+            }
+        }
+        let mut out = serializer.serialize_struct("Snapshot", 5)?;
+        out.serialize_field("version", &1u32)?;
+        out.serialize_field("home_dc", &self.0.home_dc)?;
+        out.serialize_field("dcs", &Values(self.0.dc_options.values()))?;
+        out.serialize_field("peers", &Values(self.0.peer_infos.values()))?;
+        out.serialize_field("updates", &self.0.updates_state)?;
+        out.end()
     }
 }
 
@@ -100,6 +155,7 @@ struct Snapshot {
     updates: UpdatesState,
 }
 impl Snapshot {
+    #[cfg(test)]
     fn from_data(d: &SessionData) -> Self {
         Self {
             version: 1,
@@ -149,8 +205,8 @@ impl EncryptedSession {
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("session lock poisoned"))?;
-        let plain = Zeroizing::new(serde_json::to_vec(&Snapshot::from_data(&state.data))?);
-        let encrypted = self.key.seal(&plain)?;
+        let encrypted = self.key.seal_session(&state.data)?;
+        drop(state);
         let parent = path.parent().context("session directory missing")?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         file.write_all(&encrypted)?;
@@ -174,8 +230,10 @@ impl EncryptedSession {
                 std::fs::metadata(&path)?.len() <= MAX_SESSION,
                 "session too large"
             );
-            let plain = key.open(&std::fs::read(&path)?)?;
-            serde_json::from_slice::<Snapshot>(&plain)?.into_data()?
+            let mut buf = Zeroizing::new(std::fs::read(&path)?);
+            let snapshot = serde_json::from_slice::<Snapshot>(key.decrypt(&mut buf)?)?;
+            drop(buf);
+            snapshot.into_data()?
         } else {
             SessionData::default()
         };
@@ -197,8 +255,7 @@ impl EncryptedSession {
         if !state.dirty {
             return Ok(());
         }
-        let plain = Zeroizing::new(serde_json::to_vec(&Snapshot::from_data(&state.data))?);
-        atomic_write(&self.path, &self.key.seal(&plain)?)?;
+        atomic_write(&self.path, &self.key.seal_session(&state.data)?)?;
         state.dirty = false;
         Ok(())
     }
@@ -261,12 +318,24 @@ impl Session for EncryptedSession {
     }
     fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, io::Result<()>> {
         Box::pin(async move {
-            self.mutate(|d| {
-                d.peer_infos
-                    .entry(peer.id())
-                    .or_insert_with(|| peer.clone())
-                    .extend_info(&peer);
-            })
+            use std::collections::hash_map::Entry;
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| io::Error::other("session poisoned"))?;
+            let changed = match state.data.peer_infos.entry(peer.id()) {
+                Entry::Vacant(slot) => {
+                    slot.insert(peer);
+                    true
+                }
+                Entry::Occupied(mut slot) => {
+                    let before = slot.get().clone();
+                    slot.get_mut().extend_info(&peer);
+                    slot.get() != &before
+                }
+            };
+            state.dirty |= changed;
+            Ok(())
         })
     }
     fn updates_state(&self) -> BoxFuture<'_, io::Result<UpdatesState>> {
@@ -323,6 +392,83 @@ mod tests {
         assert!(other.open(&sealed).is_err());
         assert_ne!(key.seal(b"auth key").unwrap(), sealed);
     }
+    #[test]
+    fn session_bytes_are_compatible_with_the_original_codec() {
+        use aes_gcm::aead::{Aead, Payload};
+        let key = MasterKey(Zeroizing::new([7; 32]));
+        let mut data = SessionData::default();
+        for id in 1..=16 {
+            let user = PeerInfo::User {
+                id,
+                auth: None,
+                bot: Some(false),
+                is_self: Some(id == 1),
+            };
+            data.peer_infos.insert(user.id(), user);
+        }
+        data.updates_state
+            .channels
+            .push(ChannelState { id: 42, pts: 11 });
+        let old_json = serde_json::to_vec(&Snapshot::from_data(&data)).unwrap();
+        assert_eq!(serde_json::to_vec(&SnapshotRef(&data)).unwrap(), old_json);
+        let cipher = Aes256Gcm::new_from_slice(key.0.as_ref()).unwrap();
+        let blob = key.seal_session(&data).unwrap();
+        let old_read = cipher
+            .decrypt(
+                Nonce::from_slice(&blob[8..20]),
+                Payload {
+                    msg: &blob[20..],
+                    aad: MAGIC,
+                },
+            )
+            .unwrap();
+        assert_eq!(old_read, old_json);
+        let nonce = [1u8; 12];
+        let old_body = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: &old_json,
+                    aad: MAGIC,
+                },
+            )
+            .unwrap();
+        let mut legacy = [MAGIC.as_slice(), &nonce, &old_body].concat();
+        assert_eq!(key.decrypt(&mut legacy).unwrap(), old_json);
+        for size in 0..HEADER + TAG {
+            assert!(key.open(&blob[..size]).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_peer_updates_skip_io_but_keep_pending_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = std::sync::Arc::new(MasterKey::load(dir.path()).unwrap());
+        let path = dir.path().join("offline.atsession");
+        let s = EncryptedSession::load(path.clone(), key.clone()).unwrap();
+        let user = |bot| PeerInfo::User {
+            id: 17,
+            auth: None,
+            bot,
+            is_self: None,
+        };
+        s.cache_peer(user(Some(false))).await.unwrap();
+        s.flush().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        s.cache_peer(user(None)).await.unwrap();
+        s.cache_peer(user(Some(false))).await.unwrap();
+        s.flush().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        s.cache_peer(user(Some(true))).await.unwrap();
+        s.cache_peer(user(None)).await.unwrap();
+        s.flush().unwrap();
+        let reloaded = EncryptedSession::load(path, key).unwrap();
+        assert_eq!(
+            reloaded.peer(PeerId::user(17).unwrap()).await.unwrap(),
+            Some(user(Some(true)))
+        );
+    }
+
     #[test]
     fn missing_key_does_not_destroy_sessions() {
         let dir = tempfile::tempdir().unwrap();

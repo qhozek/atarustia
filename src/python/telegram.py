@@ -115,14 +115,22 @@ def scope(source):
                 **{name: alltlobjects.resolve(index[name]) for name in names})
 
 
+class _Loggers(dict):
+    """Resolve TL loggers on first use, including modules imported after startup."""
+
+    def __missing__(self, name):
+        logger = logging.getLogger(name)
+        self[name] = logger
+        return logger
+
+
 class _Transport:
     def __init__(self, bridge):
         self._bridge = bridge
         self._event_builders = []
         self._self_id = self.tg_id = bridge.owner
         self._mb_entity_cache = EntityCache(self_id=bridge.owner, self_bot=False)
-        self._log = {name: logging.getLogger(name) for name in sys.modules
-                     if name.startswith("ataraxiatl.")}
+        self._log = _Loggers()
         self._message_box = self._message_box_type(logging.getLogger("atarustia.dialogs"))
         self.parse_mode = "html"
 

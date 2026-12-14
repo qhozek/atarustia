@@ -111,6 +111,15 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         msg = t.Message(8, t.PeerUser(23), from_id=t.PeerUser(42), message="test", out=True)
         self.msg = await api.message(self.client, (8, 23, 42, "test", True, None, bytes(msg)))
 
+    async def test_lazy_loggers(self):
+        import logging
+        client = api.Client(self.transport)
+        self.assertFalse(client._log)
+        name = "ataraxiatl.client.downloads"
+        self.assertIs(client._log[name], logging.getLogger(name))
+        self.assertEqual(list(client._log), [name])
+        self.assertIsNot(client._log, self.client._log)
+
     async def test_module_invocation(self):
         from types import SimpleNamespace
         sys.modules["bridge_telegram"] = api

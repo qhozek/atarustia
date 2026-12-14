@@ -467,23 +467,34 @@ impl Forms {
             .clone())
     }
     pub fn clear(&mut self) {
-        self.units.clear();
-        self.callbacks.clear();
-        self.inputs.clear();
+        *self = Self::default();
     }
     pub fn clean(&mut self) {
         let now = Instant::now();
-        let expired: Vec<_> = self
-            .units
-            .iter()
-            .filter(|(_, u)| u.expires <= now)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in expired {
-            self.remove(&id);
-        }
+        self.units.retain(|_, unit| {
+            if unit.expires > now {
+                return true;
+            }
+            for token in unit
+                .tokens
+                .iter()
+                .chain(unit.editing_tokens.iter().flatten())
+            {
+                self.callbacks.remove(token);
+            }
+            false
+        });
         self.inputs
             .retain(|_, p| p.expires > now && self.units.contains_key(&p.unit));
+        // Reclaim large tables after bursts without resizing on normal menu navigation.
+        fn compact<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, floor: usize) {
+            if map.capacity() > floor && map.len() < map.capacity() / 4 {
+                map.shrink_to(map.len() * 2);
+            }
+        }
+        compact(&mut self.units, 64);
+        compact(&mut self.callbacks, 512);
+        compact(&mut self.inputs, 64);
     }
     pub fn create(
         &mut self,
@@ -1184,6 +1195,48 @@ mod tests {
             Action::Update { retry: false, .. }
         ));
         assert_eq!(forms.inline_result(&id).unwrap(), snapshot);
+    }
+    #[test]
+    fn expired_menus_release_capacity_and_keep_live_callbacks() {
+        let mut forms = Forms::default();
+        let screen = Screen {
+            text: "test".into(),
+            buttons: vec![
+                vec![
+                    Key {
+                        text: "More".into(),
+                        url: None,
+                        action: Some(Action::Restart)
+                    };
+                    8
+                ];
+                4
+            ],
+            close_button: false,
+            ..Default::default()
+        };
+        let (live, _) = forms.create(screen.clone(), 1, vec![]).unwrap();
+        let token = forms.units[&live].tokens[0].clone();
+        for _ in 0..128 {
+            forms.create(screen.clone(), 1, vec![]).unwrap();
+        }
+        let peak = forms.callbacks.capacity();
+        assert_eq!(forms.callbacks.len(), 129 * 32);
+        for (id, unit) in &mut forms.units {
+            if id != &live {
+                unit.expires = Instant::now();
+            }
+        }
+        forms.clean();
+        assert_eq!(forms.callbacks.len(), 32);
+        assert!(forms.callbacks.capacity() < peak / 4);
+        assert!(forms.units.capacity() < 64);
+        assert!(matches!(
+            forms.click(&token, 1).unwrap().action,
+            Action::Restart
+        ));
+        forms.clear();
+        assert_eq!((forms.units.capacity(), forms.callbacks.capacity()), (0, 0));
     }
     #[test]
     fn delivered_updater_edit_retires_only_the_previous_keyboard() {
