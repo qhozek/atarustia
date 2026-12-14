@@ -60,7 +60,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
         "fconfig",
         "<модуль> <параметр> <значение> — изменить конфигурацию",
     ),
-    ("dlm", "<https-url> — скачать пакет для проверки"),
+    ("dlm", "<https-url> [URL ...] — установить модули"),
     ("lm", "файл модуля или ответ на него"),
     ("ulm", "<module> — удалить модуль"),
     ("ml", "<module> — отправить исходники"),
@@ -129,7 +129,22 @@ pub struct Context {
     pub api_limits: crate::api_protection::Limiter,
     pub native: Arc<crate::sdk::Registry>,
 }
+pub(crate) fn python_link(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| url.path().to_ascii_lowercase().ends_with(".py"))
+}
+
 impl Context {
+    fn require_python_owner(&self, m: &Message) -> Result<()> {
+        ensure!(
+            m.outgoing()
+                && m.sender_id()
+                    .is_some_and(|id| id.kind() == grammers_session::types::PeerKind::User
+                        && id.bare_id_unchecked() == self.owner),
+            "Python requires the account owner"
+        );
+        Ok(())
+    }
+
     pub fn services(&self) -> crate::sdk::Services {
         crate::sdk::Services {
             client: self.client.clone(),
@@ -950,7 +965,25 @@ impl Context {
                 }
             }
             "dlm" => {
-                let mut p = crate::modules::download(args).await?;
+                let urls: Vec<_> = args.split_whitespace().collect();
+                if urls.is_empty() || (urls.len() == 1 && reqwest::Url::parse(urls[0]).is_err()) {
+                    self.answer_html(m, &self.original("loader", "no_link", &[]))
+                        .await?;
+                    return Ok(None);
+                }
+                if urls.len() > 1 || python_link(urls[0]) {
+                    self.require_python_owner(m)?;
+                    #[cfg(feature = "python")]
+                    {
+                        crate::python::plugins::download(self, m, &urls).await?;
+                        return Ok(None);
+                    }
+                    #[cfg(not(feature = "python"))]
+                    bail!(
+                        "Python disabled. Build with --features python and configure ATARUSTIA_PYTHON."
+                    );
+                }
+                let mut p = crate::modules::download(urls[0]).await?;
                 crate::modules::resolve_packurl(&mut p).await?;
                 self.check_scope(&p.manifest.scope).await?;
                 let hash = self.modules.lock().unwrap().stage(p)?;
@@ -976,13 +1009,7 @@ impl Context {
                     .is_some_and(|s| s.to_ascii_lowercase().ends_with(".py"));
                 let limit = if python { 5 * 1024 * 1024 } else { 512 * 1024 };
                 if python {
-                    ensure!(
-                        m.outgoing()
-                            && m.sender_id().is_some_and(|id| id.kind()
-                                == grammers_session::types::PeerKind::User
-                                && id.bare_id_unchecked() == self.owner),
-                        "Python requires the account owner"
-                    );
+                    self.require_python_owner(m)?;
                     if doc.size().is_some_and(|n| n > limit) {
                         self.answer_html(m, &self.original("loader", "source_too_big", &[]))
                             .await?;
@@ -995,7 +1022,7 @@ impl Context {
                 if python {
                     #[cfg(feature = "python")]
                     {
-                        crate::python::plugins::load(self, m, &bytes).await?;
+                        crate::python::plugins::load(self, m, &bytes, None).await?;
                         return Ok(None);
                     }
                     #[cfg(not(feature = "python"))]

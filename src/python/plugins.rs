@@ -138,16 +138,50 @@ async fn call_with_events(
     Ok((output.result.unwrap_or_default(), events))
 }
 
-pub(super) async fn install(
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Origin {
+    url: String,
+    digest: String,
+}
+
+fn saved_origin(path: &std::path::Path, source: &str) -> Option<String> {
+    let path = path.with_extension("origin.json");
+    let bytes = storage::read_bounded(&path, 32768).ok()?;
+    let origin: Origin = serde_json::from_slice(&bytes).ok()?;
+    (origin.digest == crate::modules::digest(source.as_bytes())).then_some(origin.url)
+}
+
+fn forget_origin(path: &std::path::Path) {
+    if let Err(err) = std::fs::remove_file(path.with_extension("origin.json"))
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%err, "could not remove Python module origin");
+    }
+}
+
+async fn install(ctx: &Context, source: &str, restore: Option<PathBuf>) -> Result<String> {
+    let url = restore
+        .as_deref()
+        .and_then(|path| saved_origin(path, source));
+    install_source(ctx, source, restore, url.as_deref()).await
+}
+
+async fn install_source(
     ctx: &Context,
     source: &str,
     restore: Option<PathBuf>,
+    origin: Option<&str>,
 ) -> Result<String> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     ensure!(source.len() <= LIMIT, "source too large");
     let _guard = ctx.events.lock().await;
     let token = NEXT.fetch_add(1, Ordering::Relaxed);
-    let data = call(ctx, "prepare", token, source, None).await?;
+    let data = if let Some(url) = origin {
+        let payload = serde_json::to_string(&(url, source))?;
+        call(ctx, "prepare_url", token, &payload, None).await?
+    } else {
+        call(ctx, "prepare", token, source, None).await?
+    };
     let result = async {
         let mut plugin: Plugin = serde_json::from_str(&data)?;
         plugin.token = token;
@@ -172,6 +206,21 @@ pub(super) async fn install(
         }
         if action == "install" {
             storage::atomic_write(&path, source.as_bytes())?;
+            if let Some(url) = origin {
+                let info = Origin {
+                    url: url.into(),
+                    digest: crate::modules::digest(source.as_bytes()),
+                };
+                if let Err(err) = storage::atomic_write(
+                    &path.with_extension("origin.json"),
+                    &serde_json::to_vec(&info)?,
+                ) {
+                    forget_origin(&path);
+                    tracing::warn!(%err, "could not save Python module origin");
+                }
+            } else {
+                forget_origin(&path);
+            }
         }
         let name = plugin.manifest.name.clone();
         let old = ctx
@@ -285,6 +334,7 @@ pub async fn remove(ctx: &Context, name: &str) -> Result<Option<String>> {
         return Ok(None);
     };
     std::fs::remove_file(p.path(ctx))?;
+    forget_origin(&p.path(ctx));
     ctx.modules.lock().unwrap().python.remove(&p.manifest.name);
     release(ctx, p.token).await;
     Ok(Some(p.manifest.name))
@@ -302,6 +352,7 @@ pub async fn clear_locked(ctx: &Context, delete: bool) -> Result<()> {
     for p in plugins {
         if delete {
             std::fs::remove_file(p.path(ctx))?;
+            forget_origin(&p.path(ctx));
         }
         ctx.modules.lock().unwrap().python.remove(&p.manifest.name);
         release(ctx, p.token).await;
@@ -426,7 +477,11 @@ impl DependencyPlan {
     }
 }
 
-async fn install_requirements(ctx: &Context, message: &Message, source: &str) -> Result<()> {
+async fn install_requirements(
+    ctx: &Context,
+    message: Option<&Message>,
+    source: &str,
+) -> Result<()> {
     // All accounts share the same interpreter. Recheck after the previous install finishes.
     static PIP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = tokio::select! {
@@ -438,17 +493,19 @@ async fn install_requirements(ctx: &Context, message: &Message, source: &str) ->
     if plan.missing.is_empty() {
         return Ok(());
     }
-    let packages = plan
-        .missing
-        .iter()
-        .map(|name| format!("<code>{}</code>", crate::output::escape(name)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    ctx.answer_html(
-        message,
-        &ctx.original("loader", "requirements_installing", &[packages]),
-    )
-    .await?;
+    if let Some(message) = message {
+        let packages = plan
+            .missing
+            .iter()
+            .map(|name| format!("<code>{}</code>", crate::output::escape(name)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ctx.answer_html(
+            message,
+            &ctx.original("loader", "requirements_installing", &[packages]),
+        )
+        .await?;
+    }
     let temp = tempfile::tempdir()?;
     let constraints = temp.path().join("constraints.txt");
     std::fs::write(&constraints, plan.pins.join("\n"))?;
@@ -466,19 +523,147 @@ async fn install_requirements(ctx: &Context, message: &Message, source: &str) ->
     Ok(())
 }
 
-pub async fn load(ctx: &Context, message: &Message, source: &[u8]) -> Result<()> {
+fn check_source(bytes: &[u8]) -> Result<&str, &'static str> {
+    let source = std::str::from_utf8(bytes).map_err(|_| "bad_unicode")?;
+    let start = source.trim_start_matches('\u{feff}').trim_start();
+    if ["<!doctype", "<html"].iter().any(|tag| {
+        start
+            .get(..tag.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(tag))
+    }) {
+        return Err("not_source");
+    }
+    Ok(source)
+}
+
+async fn fetch(ctx: &Context, url: &str) -> Result<Vec<u8>, String> {
+    if !crate::commands::python_link(url) {
+        return Err(ctx.original("loader", "no_link", &[]));
+    }
+    let bytes = crate::modules::fetch_source(url, LIMIT)
+        .await
+        .map_err(|err| {
+            if let Some(status) = err
+                .downcast_ref::<reqwest::Error>()
+                .and_then(|e| e.status())
+            {
+                if status.as_u16() == 404 {
+                    return ctx.original("loader", "no_module", &[]);
+                }
+                return ctx.original("loader", "http_error", &[status.as_u16().to_string()]);
+            }
+            if err.to_string() == "module too large" {
+                return ctx.original("loader", "source_too_big", &[]);
+            }
+            let reason = match err.downcast::<reqwest::Error>() {
+                Ok(e) => e.without_url().to_string(),
+                Err(e) => e.to_string(),
+            };
+            ctx.original(
+                "loader",
+                "download_failed",
+                &[crate::output::escape(&reason)],
+            )
+        })?;
+    check_source(&bytes).map_err(|key| ctx.original("loader", key, &[]))?;
+    Ok(bytes)
+}
+
+fn summary(ctx: &Context, total: usize, failed: &[&str]) -> String {
+    let mut report = ctx.original(
+        "loader",
+        "modules_installed",
+        &[(total - failed.len()).to_string(), total.to_string()],
+    );
+    if !failed.is_empty() {
+        let mut lines = String::new();
+        for url in failed {
+            let line = format!("<code>{}</code>", crate::output::escape(url));
+            if lines.encode_utf16().count() + line.encode_utf16().count()
+                > crate::output::MESSAGE_LIMIT.saturating_sub(300)
+            {
+                lines.push('…');
+                break;
+            }
+            lines.push_str(&line);
+            lines.push('\n');
+        }
+        report.push_str("\n\n");
+        report.push_str(&ctx.original(
+            "loader",
+            "modules_not_installed",
+            &[lines.trim_end().into()],
+        ));
+    }
+    report
+}
+
+pub async fn download(ctx: &Context, message: &Message, urls: &[&str]) -> Result<()> {
+    if let [url] = urls {
+        ctx.answer_html(
+            message,
+            &ctx.original("loader", "installing", &[crate::output::escape(url)]),
+        )
+        .await?;
+        return match fetch(ctx, url).await {
+            Ok(bytes) => load(ctx, message, &bytes, Some(url)).await,
+            Err(report) => ctx.answer_html(message, &report).await,
+        };
+    }
+    ctx.answer_html(
+        message,
+        &ctx.original("loader", "installing_many", &[urls.len().to_string()]),
+    )
+    .await?;
+    let report = install_many(ctx, urls, fetch).await?;
+    ctx.answer_html(message, &report).await
+}
+
+async fn install_many(
+    ctx: &Context,
+    urls: &[&str],
+    fetch_one: impl AsyncFn(&Context, &str) -> Result<Vec<u8>, String>,
+) -> Result<String> {
+    let mut failed = Vec::new();
+    for &url in urls {
+        ensure!(!ctx.stop.is_cancelled(), "module installation cancelled");
+        let ok = match fetch_one(ctx, url).await {
+            Ok(bytes) => activate(ctx, None, std::str::from_utf8(&bytes)?, Some(url))
+                .await
+                .is_ok_and(|name| lookup(ctx, &name).is_some_and(|p| p.suspended.is_none())),
+            Err(_) => false,
+        };
+        if !ok {
+            failed.push(url);
+        }
+    }
+    Ok(summary(ctx, urls.len(), &failed))
+}
+
+async fn activate(
+    ctx: &Context,
+    message: Option<&Message>,
+    source: &str,
+    origin: Option<&str>,
+) -> Result<String> {
+    if source.contains("requires:") {
+        install_requirements(ctx, message, source).await?;
+    }
+    install_source(ctx, source, None, origin).await
+}
+
+pub async fn load(
+    ctx: &Context,
+    message: &Message,
+    source: &[u8],
+    origin: Option<&str>,
+) -> Result<()> {
     let Ok(source) = std::str::from_utf8(source) else {
         return ctx
             .answer_html(message, &ctx.original("loader", "bad_unicode", &[]))
             .await;
     };
-    let result = async {
-        if source.contains("requires:") {
-            install_requirements(ctx, message, source).await?;
-        }
-        install(ctx, source, None).await
-    }
-    .await;
+    let result = activate(ctx, Some(message), source, origin).await;
     let name = match result {
         Err(err) if err.to_string().starts_with("SelfUnload: ") => {
             let error = err.to_string();
@@ -555,6 +740,7 @@ class SampleMod(loader.Module):
 
     async def client_ready(self, client, db):
         assert self.client is client and self.db is db
+        self.set("origin", self.__origin__)
         self.saved_client, self.saved_db = client, db
         self.set("ready", self.get("ready", 0) + 1)
 
@@ -594,7 +780,42 @@ class SampleMod(loader.Module):
     ctx.db
         .set("Sample", "__config__", serde_json::json!({"limit": 4}))
         .unwrap();
-    assert_eq!(install(ctx, source, None).await.unwrap(), "Sample");
+    let url = "https://example.org/sample.py";
+    let report = summary(ctx, 3, &["<bad>", "other"]);
+    assert!(report.contains("&lt;bad&gt;") && report.contains("<code>other</code>"));
+    assert!(fetch(ctx, "http://example.org/foo.py").await.is_err());
+    assert!(
+        fetch(ctx, "https://user:password@example.org/foo.py")
+            .await
+            .is_err()
+    );
+    assert!(fetch(ctx, "https://example.org/foo.json").await.is_err());
+    assert!(crate::commands::python_link(
+        "https://example.org/test.PY?raw=true"
+    ));
+    assert!(!crate::commands::python_link(
+        "https://example.org/test.json?q=.py"
+    ));
+    assert_eq!(check_source(b"  <!DOCTYPE html>"), Err("not_source"));
+    assert_eq!(check_source(b"<HTML>"), Err("not_source"));
+    assert_eq!(check_source(&[255]), Err("bad_unicode"));
+    let missing = "https://example.org/missing.py";
+    let broken = "https://example.org/broken.py";
+    let report = install_many(ctx, &[missing, url, broken], async |_, link| {
+        if link == missing {
+            Err("not found".into())
+        } else if link == broken {
+            Ok(b"invalid syntax!".to_vec())
+        } else {
+            Ok(source.as_bytes().to_vec())
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(report, summary(ctx, 3, &[missing, broken]));
+    assert_eq!(read("origin"), url);
+    let path = lookup(ctx, "Sample").unwrap().path(ctx);
+    assert_eq!(saved_origin(&path, "changed"), None);
     assert_eq!(
         crate::screens::config_data(ctx, "Sample").unwrap().0["limit"],
         4
@@ -666,6 +887,7 @@ class SampleMod(loader.Module):
     assert_eq!(read("closed"), true);
     startup(ctx).await;
     assert_eq!(read("ready"), 2);
+    assert_eq!(read("origin"), url);
     assert_eq!(
         ctx.modules
             .lock()
@@ -687,6 +909,7 @@ class SampleMod(loader.Module):
     );
     startup(ctx).await;
     assert!(lookup(ctx, "Sample").is_none());
+    assert!(!path.with_extension("origin.json").exists());
 }
 
 #[cfg(test)]

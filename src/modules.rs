@@ -970,16 +970,22 @@ impl Registry {
 }
 pub(crate) async fn fetch_source(url: &str, limit: usize) -> Result<Vec<u8>> {
     let parsed = reqwest::Url::parse(url)?;
-    ensure!(parsed.scheme() == "https", "module URL must use HTTPS");
+    ensure!(
+        parsed.scheme() == "https" && parsed.username().is_empty() && parsed.password().is_none(),
+        "expected an HTTPS URL without credentials"
+    );
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::limited(3))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let url = attempt.url();
+            if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+                attempt.error("unsafe module redirect")
+            } else {
+                reqwest::redirect::Policy::limited(3).redirect(attempt)
+            }
+        }))
         .build()?;
     let mut response = client.get(parsed).send().await?.error_for_status()?;
-    ensure!(
-        response.url().scheme() == "https",
-        "redirect to insecure HTTP refused"
-    );
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         ensure!(bytes.len() + chunk.len() <= limit, "module too large");
@@ -989,9 +995,8 @@ pub(crate) async fn fetch_source(url: &str, limit: usize) -> Result<Vec<u8>> {
 }
 pub async fn download(url: &str) -> Result<Package> {
     let bytes = fetch_source(url, MAX_SOURCE).await?;
-    let mut package: Package = serde_json::from_slice(&bytes).context(
-        "expected a Rust/Rhai JSON module package; Python .py modules are not compatible",
-    )?;
+    let mut package: Package =
+        serde_json::from_slice(&bytes).context("expected a JSON package or a direct .py URL")?;
     package.origin = Some(url.to_owned());
     package.validate()?;
     Ok(package)

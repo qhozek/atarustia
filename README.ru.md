@@ -41,7 +41,7 @@ cargo run --release --locked
 
 ## Модули
 
-Отправь файл в «Избранное» и ответь на него командой `.loadmod`.
+Отправь файл в «Избранное» и ответь на него командой `.loadmod`. Для установки по ссылке укажи после `.dlm` один или несколько прямых HTTPS-адресов файлов `.py`.
 
 - **JSON** — попробуй [hello.module.json](examples/hello.module.json), затем отправь `.hello Rust`.
 - **Python** — для файлов `.py` и команды `.e` нужна [сборка с Python](docs/PYTHON.md). Пример — [PyEcho.py](examples/PyEcho.py).

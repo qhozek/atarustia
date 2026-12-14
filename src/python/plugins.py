@@ -565,7 +565,7 @@ def dependency_plan(source):
     return json.dumps(dict(executable=sys.executable, missing=missing, pins=sorted(set(pins))))
 
 
-async def prepare(key, source, executor):
+async def prepare(key, source, executor, origin="<file>"):
     importlib.invalidate_caches()
     if missing := preflight(source):
         raise LoadError("missing dependency in ATARUSTIA_PYTHON: " + ", ".join(missing))
@@ -580,7 +580,7 @@ async def prepare(key, source, executor):
         cls, = classes
         instance = cls()
         instance._commands, instance._libraries = {}, {}
-        instance.__origin__ = "<file>"
+        instance.__origin__ = origin
         instance.name = cls.strings.get("name", cls.__name__)
         bind(instance, executor)
         await hook(instance, "config_complete")
@@ -639,6 +639,9 @@ async def dispatch(executor, action, token, source, message):
     key = executor.tg_id, token
     if action == "requirements":
         return dependency_plan(source)
+    if action == "prepare_url":
+        origin, source = json.loads(source)
+        return await prepare(key, source, executor, origin)
     if action == "prepare":
         return await prepare(key, source, executor)
     instance, commands, watchers = _instances[key]

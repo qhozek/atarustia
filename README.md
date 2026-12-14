@@ -40,7 +40,7 @@ cargo run --release --locked
 
 ## Modules
 
-Send a module file to **Saved Messages**, reply to it with `.loadmod`, then try its command.
+Send a module file to **Saved Messages**, reply to it with `.loadmod`, then try its command. For trusted Python modules, use `.dlm <raw.py URL>` with one or more direct HTTPS links.
 
 | Example | Requires | Try it |
 | :--- | :--- | :--- |
