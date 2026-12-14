@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
 };
 
 const MAX_SOURCE: usize = 512 * 1024;
@@ -167,6 +168,14 @@ impl Default for Watcher {
 }
 impl Watcher {
     pub fn accepts(&self, event: &Event) -> bool {
+        self.matches_fields(event) && self.matches_regex(event)
+    }
+    fn matches_regex(&self, event: &Event) -> bool {
+        self.regex
+            .as_ref()
+            .is_none_or(|v| regex::Regex::new(v).is_ok_and(|re| re.is_match(&event.text)))
+    }
+    fn matches_fields(&self, event: &Event) -> bool {
         self.event == event.kind
             && self.outgoing.is_none_or(|v| v == event.outgoing)
             && self.commands.is_none_or(|v| v == event.command)
@@ -201,10 +210,6 @@ impl Watcher {
                 .endswith
                 .as_ref()
                 .is_none_or(|v| event.text.ends_with(v))
-            && self
-                .regex
-                .as_ref()
-                .is_none_or(|v| regex::Regex::new(v).is_ok_and(|re| re.is_match(&event.text)))
             && self.sender.is_none_or(|v| event.sender == Some(v))
             && self.chat.is_none_or(|v| dialog_matches(v, event.chat))
     }
@@ -294,9 +299,57 @@ struct Pending {
     digest: String,
     package: Package,
 }
+/// Derived data belongs to one immutable installation, never to the serialized package.
+pub(crate) struct Installed {
+    pub(crate) package: Arc<Package>,
+    pub(crate) revision: String,
+    patterns: Vec<OnceLock<Option<regex::Regex>>>,
+}
+impl Installed {
+    fn new(package: Package) -> Arc<Self> {
+        Arc::new(Self {
+            revision: package.revision(),
+            patterns: (0..package.manifest.watchers.len())
+                .map(|_| OnceLock::new())
+                .collect(),
+            package: Arc::new(package),
+        })
+    }
+
+    pub(crate) fn matching<'a>(&'a self, event: &'a Event) -> impl Iterator<Item = &'a Watcher> {
+        self.package
+            .manifest
+            .watchers
+            .iter()
+            .zip(&self.patterns)
+            .filter_map(move |(watcher, slot)| {
+                if !watcher.matches_fields(event) {
+                    return None;
+                }
+                if let Some(pattern) = &watcher.regex {
+                    // Leave large, valid patterns on the uncached path to bound retained memory.
+                    let compiled = slot.get_or_init(|| {
+                        regex::RegexBuilder::new(pattern)
+                            .size_limit(128 * 1024)
+                            .dfa_size_limit(128 * 1024)
+                            .build()
+                            .ok()
+                    });
+                    if !compiled.as_ref().map_or_else(
+                        || watcher.matches_regex(event),
+                        |re| re.is_match(&event.text),
+                    ) {
+                        return None;
+                    }
+                }
+                Some(watcher)
+            })
+    }
+}
+
 pub struct Registry {
     root: PathBuf,
-    packages: BTreeMap<String, Package>,
+    packages: BTreeMap<String, Arc<Installed>>,
     #[cfg(feature = "python")]
     pub(crate) python: BTreeMap<String, crate::python::plugins::Plugin>,
     load_errors: BTreeMap<String, String>,
@@ -686,7 +739,7 @@ pub struct Effect {
 }
 impl Registry {
     pub fn package(&self, name: &str) -> Option<Package> {
-        self.packages.get(name).cloned()
+        self.packages.get(name).map(|p| (*p.package).clone())
     }
     pub fn load(root: &Path, owner: i64) -> Result<Self> {
         let root = root.join("loaded_modules").join(owner.to_string());
@@ -719,7 +772,8 @@ impl Registry {
             })();
             match result {
                 Ok(package) => {
-                    r.packages.insert(package.manifest.name.clone(), package);
+                    r.packages
+                        .insert(package.manifest.name.clone(), Installed::new(package));
                 }
                 Err(_) => {
                     // Preserve malformed source; never echo it or prevent healthy modules loading.
@@ -749,8 +803,7 @@ impl Registry {
             "package conflicts with a Python module"
         );
         for existing in self
-            .packages
-            .values()
+            .packages()
             .filter(|x| x.manifest.name != p.manifest.name)
         {
             for c in &p.manifest.commands {
@@ -770,15 +823,14 @@ impl Registry {
     pub(crate) fn has_command(&self, name: &str) -> bool {
         self.python_module(name).is_some()
             || self
-                .packages
-                .values()
+                .packages()
                 .any(|p| p.manifest.commands.iter().any(|c| c.name == name))
     }
     pub fn load_errors(&self) -> BTreeMap<String, String> {
         self.load_errors.clone()
     }
     pub fn command(&self, name: &str) -> Option<(Package, Command)> {
-        self.packages.values().find_map(|p| {
+        self.packages().find_map(|p| {
             p.manifest
                 .commands
                 .iter()
@@ -820,7 +872,7 @@ impl Registry {
             &serde_json::to_vec_pretty(&pending.package)?,
         )?;
         self.load_errors.remove(&name);
-        self.packages.insert(name, pending.package);
+        self.packages.insert(name, Installed::new(pending.package));
         std::fs::remove_file(path)?;
         Ok(())
     }
@@ -832,7 +884,7 @@ impl Registry {
         Ok(())
     }
     pub(crate) fn manifests(&self) -> Vec<Manifest> {
-        let manifests = self.packages.values().map(|p| p.manifest.clone());
+        let manifests = self.packages().map(|p| p.manifest.clone());
         #[cfg(feature = "python")]
         let manifests = manifests.chain(self.python.values().map(|p| p.manifest.clone()));
         manifests.collect()
@@ -855,20 +907,33 @@ impl Registry {
     }
 
     pub(crate) fn packages(&self) -> impl Iterator<Item = &Package> {
-        self.packages.values()
+        self.packages.values().map(|p| p.package.as_ref())
+    }
+    pub(crate) fn is_current(&self, package: &Package) -> bool {
+        self.packages
+            .get(&package.manifest.name)
+            .is_some_and(|p| p.revision == package.revision())
+    }
+    pub(crate) fn scheduled(&self) -> Vec<Arc<Installed>> {
+        self.packages
+            .values()
+            .filter(|p| !p.package.manifest.loops.is_empty())
+            .cloned()
+            .collect()
     }
     pub(crate) fn has_watchers(&self, kind: &str) -> bool {
         self.packages()
             .any(|p| p.manifest.watchers.iter().any(|w| w.event == kind))
     }
-    pub(crate) fn watching(&self, kind: &str) -> Vec<Package> {
-        self.packages()
-            .filter(|p| p.manifest.watchers.iter().any(|w| w.event == kind))
+    pub(crate) fn watching(&self, kind: &str) -> Vec<Arc<Installed>> {
+        self.packages
+            .values()
+            .filter(|p| p.package.manifest.watchers.iter().any(|w| w.event == kind))
             .cloned()
             .collect()
     }
     pub fn export(&self) -> Vec<Package> {
-        self.packages.values().cloned().collect()
+        self.packages().cloned().collect()
     }
     pub fn clear(&mut self) -> Result<()> {
         let names: Vec<_> = self.packages.keys().cloned().collect();
@@ -973,6 +1038,120 @@ mod tests {
     fn package() -> Package {
         serde_json::from_str(include_str!("../examples/hello.module.json")).unwrap()
     }
+    #[test]
+    #[ignore = "manual offline timing probe"]
+    fn background_perf() {
+        use std::{io::Write, time::Instant};
+        let d = tempfile::tempdir().unwrap();
+        let db = crate::database::Database::open(d.path(), 1).unwrap();
+        let mut registry = Registry::load(d.path(), 1).unwrap();
+        let mut p = package();
+        p.source.push_str("\n// ");
+        p.source.push_str(&"x".repeat(128 * 1024));
+        p.manifest.watchers.push(Watcher {
+            function: "watch".into(),
+            regex: Some(r"^item-[0-9]{1,6}$".into()),
+            ..Default::default()
+        });
+        p.manifest.loops.push(Loop {
+            function: "tick".into(),
+            interval_seconds: 3600,
+            autostart: true,
+            wait_before: true,
+            stop_clause: None,
+        });
+        let hash = registry.stage(p).unwrap();
+        registry.approve(&hash).unwrap();
+        let mut scheduler = crate::scheduler::Scheduler::default();
+        let event = Event {
+            kind: "message".into(),
+            text: "other".into(),
+            ..Default::default()
+        };
+        let mut logs = crate::logs::LogBuffer::default();
+        let chunk = [b'x'; 4096];
+        for _ in 0..3 {
+            let start = Instant::now();
+            for _ in 0..100 {
+                assert!(
+                    scheduler
+                        .due_installed(&registry.scheduled(), &db)
+                        .is_empty()
+                );
+            }
+            let ticks = start.elapsed();
+            let start = Instant::now();
+            for _ in 0..1000 {
+                let packages = registry.watching("message");
+                assert_eq!(packages.len(), 1);
+                assert!(packages[0].matching(&event).next().is_none());
+            }
+            let filters = start.elapsed();
+            let start = Instant::now();
+            for _ in 0..2048 {
+                logs.write_all(&chunk).unwrap();
+            }
+            let writes = start.elapsed();
+            let start = Instant::now();
+            for _ in 0..100 {
+                std::hint::black_box(logs.snapshot());
+            }
+            println!(
+                "ticks {ticks:?} filters {filters:?} writes {writes:?} snapshots {:?}",
+                start.elapsed()
+            );
+        }
+    }
+    #[test]
+    fn replacing_module_invalidates_filters_and_schedule() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::database::Database::open(dir.path(), 1).unwrap();
+        let mut registry = Registry::load(dir.path(), 1).unwrap();
+        let mut scheduler = crate::scheduler::Scheduler::default();
+        let mut p = package();
+        p.manifest.watchers.push(Watcher {
+            function: "watch".into(),
+            regex: Some("^old$".into()),
+            ..Default::default()
+        });
+        p.manifest.loops.push(Loop {
+            function: "tick".into(),
+            interval_seconds: 3600,
+            autostart: true,
+            wait_before: false,
+            stop_clause: None,
+        });
+        let hash = registry.stage(p.clone()).unwrap();
+        registry.approve(&hash).unwrap();
+        let old = registry.watching("message").pop().unwrap();
+        let mut event = Event {
+            kind: "message".into(),
+            text: "old".into(),
+            ..Default::default()
+        };
+        assert_eq!(old.matching(&event).count(), 1);
+        assert!(old.patterns[0].get().unwrap().is_some());
+        assert_eq!(scheduler.due_installed(&registry.scheduled(), &db).len(), 1);
+        assert!(
+            scheduler
+                .due_installed(&registry.scheduled(), &db)
+                .is_empty()
+        );
+        p.manifest.watchers[0].regex = Some("^new$".into());
+        let hash = registry.stage(p.clone()).unwrap();
+        registry.approve(&hash).unwrap();
+        assert!(!registry.is_current(&old.package));
+        assert!(registry.is_current(&p));
+        let current = registry.watching("message").pop().unwrap();
+        assert_eq!(current.matching(&event).count(), 0);
+        event.text = "new".into();
+        assert_eq!(current.matching(&event).count(), 1);
+        assert_eq!(scheduler.due_installed(&registry.scheduled(), &db).len(), 1);
+        registry.remove("hello").unwrap();
+        assert!(registry.watching("message").is_empty());
+        assert!(!registry.is_current(&current.package));
+    }
+
     #[test]
     fn install_requires_exact_approval() {
         let d = tempfile::tempdir().unwrap();

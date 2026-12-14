@@ -472,6 +472,7 @@ async fn account_loop(mut connection: Connection, context: Arc<Context>) -> Resu
     let mut module_updates = tokio::time::interval(Duration::from_secs(1800));
     let mut logs_tick = tokio::time::interval(Duration::from_secs(30));
     let mut log_hash = String::new();
+    let mut log_cursor = 0;
     let mut tasks = crate::work_queue::WorkQueue::new("account", 32, 256, &context.stop);
     let mut loop_tick = tokio::time::interval(Duration::from_secs(1));
     // Do not replay an accumulated burst of timer ticks after backpressure.
@@ -492,9 +493,49 @@ async fn account_loop(mut connection: Connection, context: Arc<Context>) -> Resu
     loop {
         tokio::select! {
             _=context.stop.cancelled()=>break,
-            _=logs_tick.tick()=>{if context.db.get("RustLogs","telegram").as_bool().unwrap_or(false){let bytes=context.logs.snapshot();let text=context.logs.redact(String::from_utf8_lossy(&bytes).to_string());let errors=text.lines().filter(|l|l.contains("ERROR")||l.contains("WARN")).collect::<Vec<_>>().join("\n");let hash=crate::modules::digest(errors.as_bytes());if !errors.is_empty()&&hash!=log_hash{log_hash=hash;let ctx=context.clone();tasks.submit(async move{if let Ok(Some((peer,topic)))=crate::content::topic_destination(&ctx.client,&ctx.db,"Logs").await{let tail:String=errors.chars().rev().take(3000).collect::<String>().chars().rev().collect();let _=ctx.client.send_message(peer,grammers_client::message::InputMessage::new().text(tail).reply_to(Some(topic))).await;}}).await;}}},
+            _ = logs_tick.tick() => {
+                if context.db.get("RustLogs", "telegram").as_bool().unwrap_or(false)
+                    && let Some(bytes) = context.logs.changed_snapshot(&mut log_cursor)
+                {
+                    let text = context.logs.redact(String::from_utf8(bytes)
+                        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()));
+                    let errors = text.lines().filter(|l| l.contains("ERROR") || l.contains("WARN"))
+                        .collect::<Vec<_>>().join("\n");
+                    let hash = crate::modules::digest(errors.as_bytes());
+                    if !errors.is_empty() && hash != log_hash {
+                        log_hash = hash;
+                        let ctx = context.clone();
+                        let from = errors.char_indices().rev().nth(2999).map_or(0, |(i, _)| i);
+                        let tail = errors[from..].to_owned();
+                        tasks.submit(async move {
+                            if let Ok(Some((peer, topic))) = crate::content::topic_destination(&ctx.client, &ctx.db, "Logs").await {
+                                let _ = ctx.client.send_message(peer, grammers_client::message::InputMessage::new()
+                                    .text(tail).reply_to(Some(topic))).await;
+                            }
+                        }).await;
+                    }
+                }
+            },
             _=module_updates.tick()=>{let packages=context.modules.lock().unwrap().export();let ctx=context.clone();tasks.submit_unique("module-updates".into(),async move{for (name,url,package) in Registry::updates(packages).await{let hash=match ctx.modules.lock().unwrap().stage(package){Ok(hash)=>hash,Err(_)=>continue};let notified=ctx.db.get("RustModuleUpdates",&name);if notified.as_str()==Some(&hash){continue;}let text=format!("Module update: {name}\n{url}\n{}dlm {url}",ctx.db.prefix());if ctx.client.send_message(grammers_session::types::PeerId::self_user().to_ambient_ref(),text).await.is_ok(){let _=ctx.db.set("RustModuleUpdates",&name,hash);}}}).await;},
-            _=loop_tick.tick()=>{let ctx=context.clone();tasks.submit_unique("config-changes".into(),async move {crate::module_lifecycle::poll_config_changes(&ctx).await;}).await;let due = { let registry = context.modules.lock().unwrap(); scheduler.due_iter(registry.packages(), &context.db) };for (package,task) in due{let key=format!("loop:{}:{}:{}",package.manifest.name,package.revision(),task.function);let ctx=context.clone();tasks.submit_unique(key,async move{let name=package.manifest.name.clone();if let Err(e)=ctx.run_loop(package,task).await{crate::module_lifecycle::report(&ctx,&name,"loop",&e);}}).await;}},
+            _ = loop_tick.tick() => {
+                if context.db.has_pending("RustModuleConfigChanges") {
+                    let ctx = context.clone();
+                    tasks.submit_unique("config-changes".into(), async move {
+                        crate::module_lifecycle::poll_config_changes(&ctx).await;
+                    }).await;
+                }
+                let scheduled = context.modules.lock().unwrap().scheduled();
+                for (package, task) in scheduler.due_installed(&scheduled, &context.db) {
+                    let key = format!("loop:{}:{}:{}", package.manifest.name, package.revision(), task.function);
+                    let ctx = context.clone();
+                    tasks.submit_unique(key, async move {
+                        let name = package.manifest.name.clone();
+                        if let Err(e) = ctx.run_loop(package, task).await {
+                            crate::module_lifecycle::report(&ctx, &name, "loop", &e);
+                        }
+                    }).await;
+                }
+            },
             _=flush.tick()=>{connection.session.flush()?;},
             _=backups.tick()=>{
                 let hours=context.db.get("RustBackup","hours").as_u64().unwrap_or(0);

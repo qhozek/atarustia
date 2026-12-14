@@ -48,6 +48,26 @@ impl Database {
             .cloned()
             .unwrap_or(Value::Null)
     }
+    /// Check pending updates without cloning their payloads.
+    pub(crate) fn has_pending(&self, namespace: &str) -> bool {
+        self.data
+            .lock()
+            .expect("database poisoned")
+            .get(namespace)
+            .and_then(Value::as_object)
+            .is_some_and(|map| map.values().any(|v| !v.is_null()))
+    }
+
+    pub(crate) fn nested_bool(&self, namespace: &str, key: &str, field: &str) -> Option<bool> {
+        self.data
+            .lock()
+            .expect("database poisoned")
+            .get(namespace)?
+            .get(key)?
+            .get(field)?
+            .as_bool()
+    }
+
     pub fn set(&self, owner: &str, key: &str, value: impl Into<Value>) -> Result<()> {
         self.transaction(|data| {
             data.entry(owner)

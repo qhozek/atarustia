@@ -318,7 +318,7 @@ pub async fn run_command(
 }
 pub async fn run_event(
     context: &Context,
-    package: Package,
+    package: impl Into<Arc<Package>>,
     function: String,
     event: Value,
     mode: Mode,
@@ -335,12 +335,13 @@ pub async fn run_event(
 }
 pub(crate) async fn run_event_with_stop(
     context: &Context,
-    package: Package,
+    package: impl Into<Arc<Package>>,
     function: String,
     event: Value,
     mode: Mode,
     stop: tokio_util::sync::CancellationToken,
 ) -> Result<crate::modules::Effect> {
+    let package = package.into();
     let (config, state, language) = inputs(context, &package);
     let transport = Arc::new(AccountTransport::new(context, mode.clone()).await?);
     let capabilities = package.manifest.capabilities.clone();

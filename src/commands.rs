@@ -372,11 +372,7 @@ impl Context {
                 "module is suspended"
             );
             ensure!(
-                self.modules
-                    .lock()
-                    .unwrap()
-                    .package(&module_name)
-                    .is_some_and(|p| p.revision() == package.revision()),
+                self.modules.lock().unwrap().is_current(&package),
                 "module revision changed"
             );
             match crate::module_host::run_command(
@@ -1201,7 +1197,8 @@ impl Context {
         // Watchers only reply to the triggering message's own chat. No arbitrary remote targets.
         let _serial = self.events.lock().await;
         let packages = self.modules.lock().unwrap().watching(&event.kind);
-        for package in packages {
+        for installed in packages {
+            let package = &installed.package;
             if !crate::module_lifecycle::active(self, &package.manifest.name) {
                 continue;
             }
@@ -1209,12 +1206,7 @@ impl Context {
             if !policy.accepts(event.chat, event.outgoing) {
                 continue;
             }
-            for watcher in package
-                .manifest
-                .watchers
-                .iter()
-                .filter(|w| w.accepts(&event))
-            {
+            for watcher in installed.matching(&event) {
                 if !crate::module_lifecycle::active(self, &package.manifest.name) {
                     break;
                 }
@@ -1284,31 +1276,18 @@ impl Context {
             return Ok(());
         }
         // A module removed while the timer was waiting must not run one final time.
-        if !self
-            .modules
-            .lock()
-            .unwrap()
-            .export()
-            .iter()
-            .any(|p| p.manifest.name == package.manifest.name && p.revision() == package.revision())
-        {
+        if !self.modules.lock().unwrap().is_current(&package) {
             return Ok(());
         }
-        let override_value = self.db.get(&package.manifest.name, "loops");
-        if !override_value
-            .get(&task.function)
-            .and_then(Value::as_bool)
+        if !self
+            .db
+            .nested_bool(&package.manifest.name, "loops", &task.function)
             .unwrap_or(task.autostart)
         {
             return Ok(());
         }
         if let Some(clause) = &task.stop_clause
-            && self
-                .db
-                .get(&package.manifest.name, "state")
-                .get(clause)
-                .and_then(Value::as_bool)
-                != Some(true)
+            && self.db.nested_bool(&package.manifest.name, "state", clause) != Some(true)
         {
             return Ok(());
         }

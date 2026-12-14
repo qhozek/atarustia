@@ -30,7 +30,9 @@ pub fn censor(mut text: String, secrets: &[String]) -> String {
     let mut secrets: Vec<_> = secrets.iter().filter(|s| s.len() >= 6).collect();
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     for s in secrets {
-        text = text.replace(s, "<redacted>");
+        if text.contains(s) {
+            text = text.replace(s, "<redacted>");
+        }
     }
     text
 }
