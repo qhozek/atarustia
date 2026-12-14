@@ -854,6 +854,19 @@ impl Registry {
         }
     }
 
+    pub(crate) fn packages(&self) -> impl Iterator<Item = &Package> {
+        self.packages.values()
+    }
+    pub(crate) fn has_watchers(&self, kind: &str) -> bool {
+        self.packages()
+            .any(|p| p.manifest.watchers.iter().any(|w| w.event == kind))
+    }
+    pub(crate) fn watching(&self, kind: &str) -> Vec<Package> {
+        self.packages()
+            .filter(|p| p.manifest.watchers.iter().any(|w| w.event == kind))
+            .cloned()
+            .collect()
+    }
     pub fn export(&self) -> Vec<Package> {
         self.packages.values().cloned().collect()
     }

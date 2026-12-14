@@ -24,7 +24,7 @@ You'll need Git, Rust 1.89 or later, and a C compiler.
 ```sh
 git clone https://github.com/qhozek/atarustia.git
 cd atarustia
-cargo run --locked
+cargo run --release --locked
 ```
 
 1. Get your `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org/apps) and enter them in the terminal.

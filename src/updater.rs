@@ -351,7 +351,14 @@ pub async fn sync(root: &Path) -> Result<()> {
     }
     // Check skips linking: do not stop a working account for an unlinked update.
     command
-        .args(["build", "--locked", "--bin", "atarustia", "--target-dir"])
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "--bin",
+            "atarustia",
+            "--target-dir",
+        ])
         .arg(&target);
     if cfg!(feature = "python") {
         command.args(["--features", "python"]);
@@ -441,11 +448,13 @@ fn alternate_directory(target: &Path, current: &Path) -> std::path::PathBuf {
     }
 }
 pub fn built_executable(root: &Path) -> std::path::PathBuf {
-    build_directory(root).join("debug").join(if cfg!(windows) {
-        "atarustia.exe"
-    } else {
-        "atarustia"
-    })
+    build_directory(root)
+        .join("release")
+        .join(if cfg!(windows) {
+            "atarustia.exe"
+        } else {
+            "atarustia"
+        })
 }
 #[cfg(test)]
 mod tests {
@@ -526,15 +535,15 @@ mod tests {
         let first = target.join("atarustia-update-a");
         let second = target.join("atarustia-update-b");
         assert_eq!(
-            alternate_directory(target, &target.join("debug/atarustia.exe")),
+            alternate_directory(target, &target.join("release/atarustia.exe")),
             first
         );
         assert_eq!(
-            alternate_directory(target, &first.join("debug/atarustia.exe")),
+            alternate_directory(target, &first.join("release/atarustia.exe")),
             second
         );
         assert_eq!(
-            alternate_directory(target, &second.join("debug/atarustia.exe")),
+            alternate_directory(target, &second.join("release/atarustia.exe")),
             first
         );
     }

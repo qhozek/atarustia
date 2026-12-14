@@ -7,7 +7,7 @@
 Останови старый клиент и используй независимые каталоги:
 
 ```sh
-cargo run --locked -- --data-root ./new-data --import-python /path/to/old-data
+cargo run --release --locked -- --data-root ./new-data --import-python /path/to/old-data
 ```
 
 Читаются config.json (API ID/hash), encrypted binary payload v1 с исходным master key и SQLite v6–v8.

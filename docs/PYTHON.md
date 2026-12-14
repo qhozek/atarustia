@@ -24,7 +24,7 @@ export PYO3_PYTHON="$ATARUSTIA_PYTHON"
 cargo fetch --locked
 "$ATARUSTIA_PYTHON" -m pip install -r scripts/python-tl-requirements.txt
 "$ATARUSTIA_PYTHON" scripts/prepare_python_tl.py
-cargo run --locked --features python
+cargo run --release --locked --features python
 ```
 
 Windows PowerShell
@@ -38,7 +38,7 @@ $env:Path = "$base;$env:Path"
 cargo fetch --locked
 & $env:PYO3_PYTHON -m pip install -r scripts/python-tl-requirements.txt
 & $env:PYO3_PYTHON scripts/prepare_python_tl.py
-cargo run --locked --features python
+cargo run --release --locked --features python
 ```
 
 Скрипт берёт схему Telegram слоя 230 из исходников grammers в кэше Cargo, сверяет SHA-256

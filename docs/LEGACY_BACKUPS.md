@@ -5,7 +5,7 @@ P0.2 принимает двусторонние portable backups, но **обр
 [Границы и требования ADR-0001](decisions/0001-python-and-data-compatibility.md).
 
 ```sh
-cargo run --locked -- --data-root ./new-data --import-backup old.backup --import-owner 123456789
+cargo run --release --locked -- --data-root ./new-data --import-backup old.backup --import-owner 123456789
 ```
 
 Поддерживаются JSON БД/URL модулей и ZIP с db.json, mods.zip, db_mods.json,

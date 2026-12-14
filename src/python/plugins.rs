@@ -337,6 +337,9 @@ pub async fn command(
 }
 
 pub async fn watch(ctx: &Context, m: &Message, edited: bool) {
+    if ctx.modules.lock().unwrap().python.is_empty() {
+        return;
+    }
     let (action, mask) = if edited { ("edited", 2) } else { ("watch", 1) };
     let _guard = ctx.events.lock().await;
     let chat = m.peer_id().bot_api_dialog_id_unchecked();

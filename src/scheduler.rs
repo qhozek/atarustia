@@ -13,10 +13,17 @@ pub struct Scheduler {
 }
 impl Scheduler {
     pub fn due(&mut self, packages: &[Package], db: &Database) -> Vec<(Package, Loop)> {
+        self.due_iter(packages.iter(), db)
+    }
+    pub(crate) fn due_iter<'a>(
+        &mut self,
+        packages: impl Iterator<Item = &'a Package>,
+        db: &Database,
+    ) -> Vec<(Package, Loop)> {
         let now = Instant::now();
         let mut active = std::collections::HashSet::new();
         let mut result = Vec::new();
-        for p in packages {
+        for p in packages.filter(|p| !p.manifest.loops.is_empty()) {
             if db
                 .get("RustModuleLifecycle", &p.manifest.name)
                 .get("status")
@@ -25,8 +32,9 @@ impl Scheduler {
             {
                 continue;
             }
+            let revision = p.revision();
             for task in &p.manifest.loops {
-                let key = format!("{}:{}:{}", p.manifest.name, p.revision(), task.function);
+                let key = format!("{}:{}:{}", p.manifest.name, revision, task.function);
                 active.insert(key.clone());
                 let enabled = db
                     .get(&p.manifest.name, "loops")

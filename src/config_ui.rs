@@ -1665,12 +1665,12 @@ pub async fn handle_reply(
     let Some(user) = message.sender_id().map(|s| s.bare_id_unchecked()) else {
         return Ok(false);
     };
-    if !crate::security::owners(&ctx.db, ctx.owner).contains(&user) {
-        return Ok(false);
-    }
     let Some(reply) = message.reply_to_message_id() else {
         return Ok(false);
     };
+    if !crate::security::owners(&ctx.db, ctx.owner).contains(&user) {
+        return Ok(false);
+    }
     // Commands replying to a screen still go through the dispatcher, not into its value.
     if matches!(
         crate::dispatcher::parse(

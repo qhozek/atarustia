@@ -18,4 +18,4 @@ git clone --origin origin "$REPOSITORY" "$DESTINATION"
 cd "$DESTINATION"
 cargo fetch --locked
 printf '\nInstalled source in %s\nStarting the login wizard.\n' "$DESTINATION"
-exec cargo run --locked -- "$@"
+exec cargo run --release --locked -- "$@"

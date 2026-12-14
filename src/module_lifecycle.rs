@@ -351,7 +351,7 @@ pub async fn config_changes(context: &Context) {
     config_changes_locked(context).await;
 }
 pub async fn poll_config_changes(context: &Context) {
-    if !context.modules.lock().unwrap().export().iter().any(|p| {
+    if !context.modules.lock().unwrap().packages().any(|p| {
         !context
             .db
             .get("RustModuleConfigChanges", &p.manifest.name)

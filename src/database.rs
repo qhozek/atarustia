@@ -93,24 +93,28 @@ impl Database {
         })
     }
     pub fn prefix(&self) -> String {
-        self.get("atarustia.main", "command_prefix")
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(".")
-            .into()
+        self.prefix_for(None, 0)
     }
     pub fn prefix_for(&self, user: Option<i64>, primary: i64) -> String {
-        if user == Some(primary) {
-            return self.prefix();
-        }
-        user.and_then(|id| {
-            self.get("atarustia.main", "command_prefixes")
-                .get(id.to_string())
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| self.prefix())
+        let data = self.data.lock().expect("database poisoned");
+        let Some(main) = data.get("atarustia.main") else {
+            return ".".into();
+        };
+        let custom = user.filter(|&id| id != primary).and_then(|id| {
+            main.get("command_prefixes")?
+                .as_object()?
+                .get(&id.to_string())?
+                .as_str()
+        });
+        custom
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                main.get("command_prefix")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(".")
+            .to_owned()
     }
     pub fn language(&self) -> String {
         self.get("atarustia.translations", "lang")

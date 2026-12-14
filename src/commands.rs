@@ -222,21 +222,12 @@ impl Context {
             message.sender_id().map(|s| s.bare_id_unchecked()),
             self.owner,
         );
-        let mut parsed = crate::dispatcher::parse(
+        let parsed = crate::dispatcher::parse_with_layout(
             message.text(),
             &prefix,
             self.username.as_deref(),
             message.outgoing(),
         );
-        if matches!(parsed, crate::dispatcher::Parsed::Ignore) {
-            let translated = crate::dispatcher::switch_layout(message.text());
-            parsed = crate::dispatcher::parse(
-                &translated,
-                &prefix,
-                self.username.as_deref(),
-                message.outgoing(),
-            );
-        }
         let (name, args) = match parsed {
             crate::dispatcher::Parsed::Ignore => return Ok(()),
             crate::dispatcher::Parsed::Escape(text) => {
@@ -1209,7 +1200,7 @@ impl Context {
     pub async fn handle_event(&self, event: crate::modules::Event) -> Result<()> {
         // Watchers only reply to the triggering message's own chat. No arbitrary remote targets.
         let _serial = self.events.lock().await;
-        let packages = self.modules.lock().unwrap().export();
+        let packages = self.modules.lock().unwrap().watching(&event.kind);
         for package in packages {
             if !crate::module_lifecycle::active(self, &package.manifest.name) {
                 continue;
@@ -1221,8 +1212,7 @@ impl Context {
             for watcher in package
                 .manifest
                 .watchers
-                .clone()
-                .into_iter()
+                .iter()
                 .filter(|w| w.accepts(&event))
             {
                 if !crate::module_lifecycle::active(self, &package.manifest.name) {
@@ -1234,7 +1224,7 @@ impl Context {
                     let effect = crate::module_host::run_event(
                         self,
                         p,
-                        watcher.function,
+                        watcher.function.clone(),
                         data,
                         crate::module_host::Mode {
                             chat: Some(event.chat),

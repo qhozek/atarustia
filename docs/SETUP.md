@@ -28,11 +28,11 @@ sh rustup.sh
 ```sh
 git clone https://github.com/qhozek/atarustia.git
 cd atarustia
-cargo run --locked
+cargo run --release --locked
 ```
 
-В первый раз Cargo скачает зависимости и соберёт проект. В дальнейшем достаточно
-запустить `cargo run --locked` из папки `atarustia`.
+В первый раз Cargo скачает зависимости и соберёт оптимизированный бинарный файл. На сервере с небольшим объёмом ОЗУ можно ограничить параллелизм сборки через `cargo run --release --locked -j 1`. В дальнейшем достаточно
+запустить `cargo run --release --locked` из папки `atarustia`.
 
 Если удобнее установить скриптом, в репозитории есть [install.sh](../install.sh)
 и [install.ps1](../install.ps1). Оба скрипта сами клонируют проект и запускают его.
@@ -105,7 +105,7 @@ cargo run --locked
 
 ```sh
 git pull --ff-only
-cargo run --locked
+cargo run --release --locked
 ```
 
 ## Данные и резервные копии
@@ -125,7 +125,7 @@ cargo run --locked
 Параметры юзербота передавай после `--`. Например, так можно войти во второй аккаунт из терминала.
 
 ```sh
-cargo run --locked -- --account second
+cargo run --release --locked -- --account second
 ```
 
 При следующем обычном запуске atarustia подключит все сохранённые аккаунты.
@@ -144,12 +144,12 @@ Telegram получает код и облачный пароль в соста�
 
 Вместо ручного ввода можно задать переменные окружения `ATARUSTIA_API_ID`,
 `ATARUSTIA_API_HASH` и `ATARUSTIA_PROXY`. Все параметры можно посмотреть через
-`cargo run --locked -- --help`.
+`cargo run --release --locked -- --help`.
 
 <details>
 <summary>Вход через браузер</summary>
 
-Для входа через браузер запусти `cargo run --locked -- --web` и открой
+Для входа через браузер запусти `cargo run --release --locked -- --web` и открой
 `http://127.0.0.1:8080`. Порт можно изменить флагом `--port`.
 
 Если юзербот работает на сервере, открой SSH-туннель со своего компьютера.

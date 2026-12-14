@@ -24,7 +24,7 @@
 ```sh
 git clone https://github.com/qhozek/atarustia.git
 cd atarustia
-cargo run --locked
+cargo run --release --locked
 ```
 
 При первом запуске введи в терминале `api_id` и `api_hash` с [my.telegram.org](https://my.telegram.org/apps).

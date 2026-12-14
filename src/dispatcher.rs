@@ -1,5 +1,8 @@
 use anyhow::{Result, ensure};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::{Duration, Instant},
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Parsed {
@@ -11,12 +14,12 @@ pub fn parse(text: &str, prefix: &str, username: Option<&str>, outgoing: bool) -
     if prefix.is_empty() {
         return Parsed::Ignore;
     }
-    if outgoing && text.starts_with(&prefix.repeat(2)) {
-        return Parsed::Escape(text[prefix.len()..].to_owned());
-    }
     let Some(body) = text.strip_prefix(prefix) else {
         return Parsed::Ignore;
     };
+    if outgoing && body.starts_with(prefix) {
+        return Parsed::Escape(body.to_owned());
+    }
     let body = body.trim_start();
     let (head, args) = body.split_once(char::is_whitespace).unwrap_or((body, ""));
     if head.is_empty() {
@@ -37,17 +40,33 @@ pub fn parse(text: &str, prefix: &str, username: Option<&str>, outgoing: bool) -
         args: args.trim().into(),
     }
 }
+pub fn parse_with_layout(
+    text: &str,
+    prefix: &str,
+    username: Option<&str>,
+    outgoing: bool,
+) -> Parsed {
+    let result = parse(text, prefix, username, outgoing);
+    if result != Parsed::Ignore || prefix.is_empty() {
+        return result;
+    }
+    // Ordinary chat traffic rarely starts with a translated command prefix.
+    let mut chars = text.chars().map(layout_char);
+    if !prefix.chars().all(|c| chars.next() == Some(c)) {
+        return Parsed::Ignore;
+    }
+    parse(&switch_layout(text), prefix, username, outgoing)
+}
 pub fn switch_layout(text: &str) -> String {
+    text.chars().map(layout_char).collect()
+}
+fn layout_char(c: char) -> char {
     const RU: &str = "ёйцукенгшщзхъфывапролджэячсмитьбю.ЁЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮ,";
     const EN: &str = "`qwertyuiop[]asdfghjkl;'zxcvbnm,./~QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<>?";
-    text.chars()
-        .map(|c| {
-            RU.chars()
-                .position(|x| x == c)
-                .and_then(|i| EN.chars().nth(i))
-                .unwrap_or(c)
-        })
-        .collect()
+    RU.chars()
+        .position(|x| x == c)
+        .and_then(|i| EN.chars().nth(i))
+        .unwrap_or(c)
 }
 #[derive(Clone, Debug)]
 pub struct Grep {
@@ -131,13 +150,27 @@ pub fn resolve(
 /// Token bucket; idle entries expire and capacity is bounded.
 #[derive(Default)]
 pub struct RateLimit {
-    entries: HashMap<(i64, i64), (f64, std::time::Instant)>,
+    entries: HashMap<(i64, i64), (f64, Instant)>,
+    next_cleanup: Option<Instant>,
 }
 impl RateLimit {
     pub fn accept(&mut self, user: i64, chat: i64) -> bool {
-        let now = std::time::Instant::now();
-        self.entries
-            .retain(|_, (_, at)| now.duration_since(*at).as_secs() < 120);
+        self.accept_at(user, chat, Instant::now())
+    }
+    fn accept_at(&mut self, user: i64, chat: i64, now: Instant) -> bool {
+        const TTL: Duration = Duration::from_secs(120);
+        // Refreshes can only move the earliest expiry later.
+        if self.next_cleanup.is_none_or(|deadline| now >= deadline) {
+            let mut oldest = now;
+            self.entries.retain(|_, (_, at)| {
+                let active = now.duration_since(*at) < TTL;
+                if active {
+                    oldest = oldest.min(*at);
+                }
+                active
+            });
+            self.next_cleanup = Some(oldest + TTL);
+        }
         if self.entries.len() >= 4096 && !self.entries.contains_key(&(user, chat)) {
             return false;
         }
@@ -155,27 +188,37 @@ impl RateLimit {
 /// A command message is executed once even if Telegram repeats it or the bot edits its response.
 #[derive(Default)]
 pub struct Seen {
-    entries: HashMap<(i64, i32), std::time::Instant>,
+    entries: HashSet<(i64, i32)>,
+    order: VecDeque<(Instant, (i64, i32))>,
 }
 impl Seen {
     pub fn insert(&mut self, chat: i64, id: i32) -> bool {
-        let now = std::time::Instant::now();
-        self.entries
-            .retain(|_, at| now.duration_since(*at) < std::time::Duration::from_secs(900));
-        if self.entries.contains_key(&(chat, id)) {
+        self.insert_at(chat, id, Instant::now())
+    }
+    fn insert_at(&mut self, chat: i64, id: i32, now: Instant) -> bool {
+        const TTL: Duration = Duration::from_secs(900);
+        while self
+            .order
+            .front()
+            .is_some_and(|(at, _)| now.duration_since(*at) >= TTL)
+        {
+            self.evict_oldest();
+        }
+        let key = (chat, id);
+        if self.entries.contains(&key) {
             return false;
         }
-        if self.entries.len() >= 4096
-            && let Some(key) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, at)| **at)
-                .map(|(k, _)| *k)
-        {
+        if self.entries.len() >= 4096 {
+            self.evict_oldest();
+        }
+        self.entries.insert(key);
+        self.order.push_back((now, key));
+        true
+    }
+    fn evict_oldest(&mut self) {
+        if let Some((_, key)) = self.order.pop_front() {
             self.entries.remove(&key);
         }
-        self.entries.insert((chat, id), now);
-        true
     }
 }
 #[cfg(test)]
@@ -200,6 +243,55 @@ mod tests {
             seen.insert(3, id);
         }
         assert!(seen.entries.len() <= 4096);
+    }
+    #[test]
+    fn expiry_and_capacity_preserve_duplicate_and_limit_semantics() {
+        let start = Instant::now();
+        let mut seen = Seen::default();
+        let mut rate = RateLimit::default();
+        for i in 0..4096 {
+            assert!(seen.insert_at(1, i, start));
+            assert!(rate.accept_at(1, i.into(), start));
+        }
+        assert!(!seen.insert_at(1, 0, start));
+        assert!(seen.insert_at(1, 4096, start));
+        assert!(!seen.insert_at(1, 1, start + Duration::from_secs(899)));
+        assert!(seen.insert_at(1, 1, start + Duration::from_secs(900)));
+        assert_eq!((seen.order.len(), seen.entries.len()), (1, 1));
+        assert!(!rate.accept_at(1, 4096, start + Duration::from_secs(119)));
+        assert!(rate.accept_at(1, 0, start + Duration::from_secs(119)));
+        assert!(rate.accept_at(1, 4096, start + Duration::from_secs(120)));
+        assert_eq!(rate.entries.len(), 2);
+    }
+    #[test]
+    fn layout_fast_path_matches_full_translation() {
+        for prefix in [".", "!!", "ab", "я", "!", "/"] {
+            for text in [
+                "",
+                "Hello",
+                "Привет",
+                "!!ping",
+                "!зштп",
+                "юзштп 42",
+                "юю",
+                "фиtest",
+                ".ping@other",
+                "🎵",
+            ] {
+                for outgoing in [false, true] {
+                    let direct = parse(text, prefix, Some("me"), outgoing);
+                    let expected = if direct == Parsed::Ignore {
+                        parse(&switch_layout(text), prefix, Some("me"), outgoing)
+                    } else {
+                        direct
+                    };
+                    assert_eq!(
+                        parse_with_layout(text, prefix, Some("me"), outgoing),
+                        expected
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn prefixes_and_mentions() {

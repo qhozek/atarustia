@@ -13,7 +13,7 @@ Environment=CARGO_HOME=/var/lib/atarustia/cargo
 Environment=CARGO_TARGET_DIR=/var/lib/atarustia/target
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=-/etc/atarustia.env
-ExecStart=/usr/local/bin/cargo run --locked -- --data-root /var/lib/atarustia --no-auth
+ExecStart=/usr/local/bin/cargo run --release --locked -- --data-root /var/lib/atarustia --no-auth
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=20

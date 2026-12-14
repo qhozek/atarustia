@@ -10,4 +10,4 @@ USER atarustia
 RUN cargo fetch --locked
 VOLUME ["/data"]
 # Loopback listener: use host networking on Linux with SSH forwarding.
-ENTRYPOINT ["cargo", "run", "--locked", "--", "--data-root", "/data"]
+ENTRYPOINT ["cargo", "run", "--release", "--locked", "--", "--data-root", "/data"]

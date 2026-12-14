@@ -9,6 +9,6 @@ Push-Location $Destination
 try {
     cargo fetch --locked
     if ($LASTEXITCODE -ne 0) { throw 'cargo fetch failed' }
-    if ($NoWeb) { cargo run --locked -- --no-web } else { cargo run --locked }
+    if ($NoWeb) { cargo run --release --locked -- --no-web } else { cargo run --release --locked }
     if ($LASTEXITCODE -ne 0) { throw 'atarustia exited with an error' }
 } finally { Pop-Location }

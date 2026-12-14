@@ -3,8 +3,8 @@
 --proxy / ATARUSTIA_PROXY задаёт SOCKS5 или native MTProxy для user/bot и всех pool DC.
 
 ```sh
-cargo run --locked -- --proxy 'socks5://127.0.0.1:1080'
-cargo run --locked -- --proxy 'mtproxy://proxy.example:443?secret=YOUR_SECRET'
+cargo run --release --locked -- --proxy 'socks5://127.0.0.1:1080'
+cargo run --release --locked -- --proxy 'mtproxy://proxy.example:443?secret=YOUR_SECRET'
 ```
 
 Принимаются mtproxy://host:port, tg://proxy и https://t.me/proxy с server/port/secret.
