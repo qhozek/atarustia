@@ -348,6 +348,63 @@ class MenuMod(loader.Module):
         finally:
             await run("unload")
 
+    async def test_rich_panel_input_and_inline_queries(self):
+        import json
+        from types import SimpleNamespace
+        sys.modules["bridge_telegram"] = api
+        import plugins
+        plugins.configure()
+        panels = []
+        self.transport.inline_ready = True
+        self.transport.inline_form = lambda raw: panels.append(json.loads(raw)) or "panel"
+        self.transport.prefix, self.transport.language = "!", "ru"
+        db = SimpleNamespace(get=lambda ns, key, default: default)
+        executor = SimpleNamespace(client=self.client, db=db, tg_id=42)
+        source = (Path(__file__).resolve().parents[1] / "examples/PyPanel.py").read_text(
+            encoding="utf-8")
+        source += """
+    async def missing_inline_handler(self, query):
+        await query.e404()
+
+    async def alt_inline_handler(self, query):
+        await query.answer([{"message": query.args, "reply_markup": {"text":"OK",
+                            "action":"answer","message":"done"}},
+                            {"photo":"https://example.org/a.jpg","caption":"test"}])
+"""
+        async def run(action, arg=""):
+            return await plugins.dispatch(executor, action, 91, arg, self.msg)
+        async def press(button, unit="panel", **options):
+            query = dict(id="1", from_user=dict(id=42), **options)
+            return json.loads(await run("callback", json.dumps([unit, button["handle"], query])))
+        async def search(name):
+            query = dict(id="2", from_user=dict(id=42), query=name+" <hello> world", offset="")
+            return json.loads(await run("inline_query", json.dumps([name, query])))
+        info = json.loads(await run("prepare", source))
+        try:
+            self.assertEqual(set(info["inline_handlers"]), {"pytext", "alt", "missing"})
+            await run("install")
+            await run("command", "pypanel")
+            panel = panels[0]
+            self.assertIn("{{atarustia:tap:1}}", panel["rich_html"])
+            self.assertEqual(panel["taps"][1]["appearance"]["style"], "primary")
+            self.assertEqual(panel["buttons"][0][0]["kind"], "input")
+            edit = (await press(panel["taps"][1], data="token"))["edit"]
+            self.assertIn("<td>1</td>", edit["rich_html"])
+            edit = (await press(edit["buttons"][0][0], value="123"))["edit"]
+            self.assertIn("<td>123</td>", edit["rich_html"])
+            edit = (await press(edit["buttons"][0][0], value="oops"))["edit"]
+            self.assertIn("Введи целое число", edit["rich_html"])
+            self.assertIn("<td>123</td>", edit["rich_html"])
+            result, = await search("pytext")
+            self.assertEqual(result["panel"]["text"], "<b>&lt;hello&gt; world</b>")
+            self.assertEqual((await search("missing"))[0]["title"], "🚫 404")
+            article, photo = await search("alt")
+            self.assertEqual(photo["panel"]["media"]["kind"], "photo")
+            outcome = await press(article["panel"]["buttons"][0][0], unit="article")
+            self.assertEqual(outcome["answer"], ["done", False])
+        finally:
+            await run("unload")
+
     async def test_history(self):
         history = await self.client.get_messages(23, limit=1)
         self.assertEqual(history[0].message, "prior")

@@ -5,6 +5,9 @@ https://git.break.wtf/xenside/ataraxia
 Base port snapshot: c2f80d91dcc3fe4c5f3e388f31cb3229a3b66dc3.
 Current-main command catalogue, language packs and terminal artwork target:
 49cfc85d92269a391c5cb988d8ad6bd908201ab2 (checked 2026-12-12).
+Python compatibility code in src/python/bridge_screens.py and the inline error cards
+in src/python/bridge_inline.py are adapted from ataraxia/inline/screens.py and
+ataraxia/inline/types.py at that same revision (AGPL-3.0-only).
 The web-resources/ frontend is copied byte-for-byte from snapshot
 a58e7019690abfec05e06b7383538fad39dc2d01 under the project's AGPL-3.0 license.
 assets/ataraxia.png, assets/bot_pfp.png and assets/ataraxia_backup.png are also

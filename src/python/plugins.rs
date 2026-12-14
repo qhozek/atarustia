@@ -13,6 +13,8 @@ pub const LIMIT: usize = 5 * 1024 * 1024;
 #[derive(Clone, serde::Deserialize)]
 pub(crate) struct Plugin {
     pub manifest: Manifest,
+    #[serde(default)]
+    pub(crate) inline_handlers: std::collections::BTreeMap<String, String>,
     pub(crate) class_name: String,
     #[serde(skip)]
     pub(crate) token: u64,
@@ -74,6 +76,17 @@ impl Plugin {
             }),
             "Python module or class name already in use"
         );
+        for name in self.inline_handlers.keys() {
+            ensure!(
+                crate::modules::valid_name(name)
+                    && !registry
+                        .python
+                        .values()
+                        .any(|p| p.manifest.name != m.name && p.inline_handlers.contains_key(name))
+                    && !registry.command(name).is_some_and(|(_, cmd)| cmd.inline),
+                "invalid or conflicting inline handler {name}"
+            );
+        }
         for existing in catalog.modules {
             if same && existing.name == m.name {
                 continue;
@@ -205,6 +218,7 @@ async fn install_source(
             );
             plugin.events = 0;
             plugin.manifest.commands.clear();
+            plugin.inline_handlers.clear();
             plugin.manifest.watchers.clear();
         }
         if action == "install" {
@@ -774,6 +788,20 @@ class SampleMod(loader.Module):
         self.saved_client, self.saved_db = client, db
         self.set("ready", self.get("ready", 0) + 1)
 
+    @loader.inline_handler()
+    async def greet(self, query):
+        return {"title": "Greet", "message": query.args,
+                "reply_markup": {"text":"Open","callback":self.open_panel}}
+
+    async def open_panel(self, call):
+        s = self.inline.screen()
+        s.add("Panel", s.row(s.tap("Click", self.open_panel)))
+        s.keyboard([s.input("Value", self.enter_value, "Enter value")])
+        await self.inline.show(call, s)
+
+    async def enter_value(self, call, value):
+        await call.edit("Got " + value)
+
     @loader.command(alias="sam")
     async def sample(self, message: Message):
         """Show the limit"""
@@ -861,6 +889,7 @@ class SampleMod(loader.Module):
     crate::screens::set_config(ctx, "Sample", "limit", 9.into()).unwrap();
     assert!(ctx.modules.lock().unwrap().has_command("sam"));
     let token = lookup(ctx, "Sample").unwrap().token;
+    super::inline::test_inline(ctx, token).await.unwrap();
     test_registry(ctx, msg.clone()).await;
 
     call(ctx, "command", token, "sample", Some(msg.clone()))

@@ -19,6 +19,14 @@ pub enum Action {
         handle: u64,
         force_me: bool,
     },
+    #[cfg(feature = "python")]
+    #[serde(skip)]
+    PythonInput {
+        token: u64,
+        handle: u64,
+        force_me: bool,
+        prompt: String,
+    },
     Account {
         ticket: String,
         operation: crate::accounts::Operation,
@@ -478,7 +486,12 @@ impl Forms {
         self.callbacks
             .values()
             .filter_map(|(_, action)| match action {
-                Action::Python { token, handle, .. } if *token == revision => Some(*handle),
+                Action::Python { token, handle, .. }
+                | Action::PythonInput { token, handle, .. }
+                    if *token == revision =>
+                {
+                    Some(*handle)
+                }
                 _ => None,
             })
             .collect()
@@ -573,6 +586,16 @@ impl Forms {
     pub fn bind_message(&mut self, id: &str, chat: i64, message: i32) {
         if let Some(unit) = self.units.get_mut(id) {
             unit.destination = Some((chat, message));
+        }
+    }
+    #[cfg(feature = "python")]
+    pub(crate) fn bind_chosen(&mut self, id: &str, user: i64, command: &str, inline_id: String) {
+        if let Some(unit) = self.units.get_mut(id)
+            && unit.owner == user
+            && unit.inline_command.as_deref() == Some(command)
+            && unit.inline_id.is_none()
+        {
+            unit.inline_id = Some(inline_id);
         }
     }
     pub fn bind_inline(&mut self, id: &str, inline_id: String) {
@@ -1054,6 +1077,14 @@ impl Forms {
                             });
                             continue;
                         }
+                        #[cfg(feature = "python")]
+                        Action::PythonInput { .. } => {
+                            let token = format!("pyi:{}", &crate::web::random_token()[..24]);
+                            self.callbacks.insert(token.clone(), (id.into(), action));
+                            unit.tokens.push(token.clone());
+                            buttons.push(Button::switch(key.text, format!("{token} ")));
+                            continue;
+                        }
                         Action::Configure { ref operation, .. }
                             if matches!(operation, crate::config_ui::Operation::Input { .. }) =>
                         {
@@ -1110,6 +1141,50 @@ impl Forms {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(feature = "python")]
+    fn python_input_checks_sender_and_expires_on_keyboard_change() {
+        let mut forms = Forms::default();
+        let screen = Screen {
+            text: "Input".into(),
+            close_button: false,
+            buttons: vec![vec![Key {
+                text: "Name".into(),
+                url: None,
+                action: Some(Action::PythonInput {
+                    token: 1,
+                    handle: 2,
+                    force_me: false,
+                    prompt: "Enter name".into(),
+                }),
+            }]],
+            ..Default::default()
+        };
+        let (unit, _) = forms.create(screen, 42, vec![]).unwrap();
+        forms.bind_inline_command(&unit, "sample").unwrap();
+        forms.bind_chosen(&unit, 44, "sample", "other".into());
+        forms.bind_chosen(&unit, 42, "wrong", "other".into());
+        assert!(forms.inline_id(&unit).is_none());
+        forms.bind_chosen(&unit, 42, "sample", "right".into());
+        assert_eq!(forms.inline_id(&unit).as_deref(), Some("right"));
+        let key = forms.units[&unit].tokens[0].clone();
+        assert!(key.starts_with("pyi:"));
+        assert!(forms.click(&key, 44).is_err());
+        assert!(matches!(
+            forms.click(&key, 42).unwrap().action,
+            Action::PythonInput { handle: 2, .. }
+        ));
+        forms
+            .replace(
+                &unit,
+                Screen {
+                    text: "Done".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(forms.click(&key, 42).is_err());
+    }
     #[test]
     fn prepared_inline_snapshot_keeps_callbacks_and_cannot_replace_new_revision() {
         let (forms, id, token) = updater_fixture();

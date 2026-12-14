@@ -55,6 +55,8 @@ struct Bridge {
     #[pyo3(get)]
     inline_ready: bool,
     #[pyo3(get)]
+    premium: bool,
+    #[pyo3(get)]
     inline_handles: Option<Vec<u64>>,
     forms: Option<mpsc::Sender<inline::Request>>,
     client: Client,
@@ -87,6 +89,8 @@ fn load(py: Python<'_>, root: PathBuf) -> PyResult<Py<PyAny>> {
     PyModule::from_code(py, &evaluator, c"evaluator.py", c"bridge_eval")?;
     let telegram = CString::new(include_str!("telegram.py")).unwrap();
     PyModule::from_code(py, &telegram, c"telegram.py", c"bridge_telegram")?;
+    let screens = CString::new(include_str!("bridge_screens.py")).unwrap();
+    PyModule::from_code(py, &screens, c"bridge_screens.py", c"bridge_screens")?;
     let inline = CString::new(include_str!("bridge_inline.py")).unwrap();
     PyModule::from_code(py, &inline, c"bridge_inline.py", c"bridge_inline")?;
     let plugins = CString::new(include_str!("plugins.py")).unwrap();
@@ -222,7 +226,12 @@ async fn submit(
                 libraries: plugins::directory(ctx).join("libraries"),
                 allow_library_fetch: action == "install",
                 inline_ready,
-                inline_handles: matches!(action, "command" | "callback")
+                premium: ctx
+                    .db
+                    .get("RustRuntime", "premium")
+                    .as_bool()
+                    .unwrap_or(false),
+                inline_handles: matches!(action, "command" | "callback" | "inline_query")
                     .then(|| ctx.forms.lock().unwrap().python_handles(token)),
                 forms: origin.map(|_| forms),
                 client: ctx.client.clone(),

@@ -469,12 +469,74 @@ async fn handle_delivery(context: &Context, update: &Update) -> Result<bool> {
     }
     Ok(false)
 }
+pub(crate) async fn check_click(
+    context: &Context,
+    click: &crate::forms::Click,
+    user: i64,
+) -> Result<()> {
+    if !security::owners(&context.db, context.owner).contains(&user) {
+        let gate = context.forms.lock().unwrap().gate(&click.unit);
+        let inline_command = context.forms.lock().unwrap().inline_command(&click.unit);
+        anyhow::ensure!(
+            gate.is_some()
+                || inline_command.as_ref().is_some_and(|command| {
+                    crate::security_commands::inline_allowed(
+                        &context.db,
+                        context.owner,
+                        user,
+                        command,
+                    )
+                })
+                || inline_command.is_none()
+                    && matches!(
+                        &click.action,
+                        crate::forms::Action::HelpNavigate { .. }
+                            | crate::forms::Action::Help { .. }
+                            | crate::forms::Action::Close
+                            | crate::forms::Action::Page { .. }
+                    )
+                    && crate::security_commands::inline_allowed(
+                        &context.db,
+                        context.owner,
+                        user,
+                        "help"
+                    ),
+            "delegated form has no originating permission gate"
+        );
+        if let Some(gate) = gate {
+            anyhow::ensure!(
+                gate.message
+                    .sender_id()
+                    .is_some_and(|id| id.bare_id_unchecked() == user)
+                    && context
+                        .access
+                        .check(
+                            &context.client,
+                            &context.db,
+                            context.owner,
+                            &gate.message,
+                            &gate.command,
+                            gate.module.as_deref(),
+                            context.permission_with_default(&gate.command, gate.permission)
+                        )
+                        .await?,
+                "form command access revoked"
+            );
+        }
+    }
+    Ok(())
+}
+
 async fn handle(context: &Context, update: Update) -> Result<()> {
     if handle_delivery(context, &update).await? {
         return Ok(());
     }
     // Consume login inputs before module/native watchers: never expose codes or passwords.
     if crate::accounts::handle_update(context, &update).await? {
+        return Ok(());
+    }
+    #[cfg(feature = "python")]
+    if crate::python::inline::input(context, &update).await? {
         return Ok(());
     }
     if crate::config_ui::handle_bot_update(context, &update).await? {
@@ -824,60 +886,7 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                         .await?;
                     return Ok(());
                 }
-                if !owners.contains(&q.sender_id().bare_id_unchecked()) {
-                    let gate = context.forms.lock().unwrap().gate(&click.unit);
-                    let inline_command = context.forms.lock().unwrap().inline_command(&click.unit);
-                    anyhow::ensure!(
-                        gate.is_some()
-                            || inline_command.as_ref().is_some_and(|command| {
-                                crate::security_commands::inline_allowed(
-                                    &context.db,
-                                    context.owner,
-                                    q.sender_id().bare_id_unchecked(),
-                                    command,
-                                )
-                            })
-                            || inline_command.is_none()
-                                && matches!(
-                                    &click.action,
-                                    crate::forms::Action::HelpNavigate { .. }
-                                        | crate::forms::Action::Help { .. }
-                                        | crate::forms::Action::Close
-                                        | crate::forms::Action::Page { .. }
-                                )
-                                && crate::security_commands::inline_allowed(
-                                    &context.db,
-                                    context.owner,
-                                    q.sender_id().bare_id_unchecked(),
-                                    "help"
-                                ),
-                        "delegated form has no originating permission gate"
-                    );
-                    if let Some(gate) = gate {
-                        anyhow::ensure!(
-                            gate.message
-                                .sender_id()
-                                .is_some_and(|id| id.bare_id_unchecked()
-                                    == q.sender_id().bare_id_unchecked())
-                                && context
-                                    .access
-                                    .check(
-                                        &context.client,
-                                        &context.db,
-                                        context.owner,
-                                        &gate.message,
-                                        &gate.command,
-                                        gate.module.as_deref(),
-                                        context.permission_with_default(
-                                            &gate.command,
-                                            gate.permission
-                                        )
-                                    )
-                                    .await?,
-                            "form command access revoked"
-                        );
-                    }
-                }
+                check_click(context, &click, q.sender_id().bare_id_unchecked()).await?;
                 // Updater commits each progress screen separately; do not roll back a
                 // successfully delivered progress screen when a later build step fails.
                 if matches!(
@@ -991,6 +1000,8 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                 let edit = crate::forms::Edit::begin(&context.forms, &click.unit)?;
                 let result = async {
                 let message = match click.action {
+                    #[cfg(feature="python")]
+                    Action::PythonInput {..} => anyhow::bail!("input requires a chosen result"),
                     #[cfg(feature="python")]
                     Action::Python {..} => context.forms.lock().unwrap().replace(&click.unit,*python_edit.context("missing callback edit")?)?,
                     Action::Account { .. } => {
@@ -1326,7 +1337,13 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
             }
         }
         Update::InlineQuery(q) => {
-            let cmd = q.text().split_whitespace().next().unwrap_or("help");
+            let name = q
+                .text()
+                .split_whitespace()
+                .next()
+                .unwrap_or("help")
+                .to_lowercase();
+            let cmd = name.as_str();
             if !crate::security_commands::inline_allowed(
                 &context.db,
                 context.owner,
@@ -1334,6 +1351,11 @@ async fn handle(context: &Context, update: Update) -> Result<()> {
                 cmd,
             ) {
                 q.answer(Vec::<Article>::new()).private().send().await?;
+                return Ok(());
+            }
+            #[cfg(feature = "python")]
+            if !q.text().trim().is_empty() && crate::python::inline::query(context, &q, cmd).await?
+            {
                 return Ok(());
             }
             let command = context

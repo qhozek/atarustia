@@ -1618,6 +1618,15 @@ pub(crate) async fn edit_unit(
     }
     let callback_lock = ctx.forms.lock().unwrap().callback_lock(unit)?;
     let _lane = callback_lock.lock().await;
+    edit_unit_locked(ctx, unit, screen).await
+}
+
+/// Caller holds the unit's callback lock throughout the edit.
+pub(crate) async fn edit_unit_locked(
+    ctx: &crate::commands::Context,
+    unit: &str,
+    screen: Screen,
+) -> Result<()> {
     let edit = crate::forms::Edit::begin(&ctx.forms, unit)?;
     let (body, rich, id) = {
         let mut forms = ctx.forms.lock().unwrap();

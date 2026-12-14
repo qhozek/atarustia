@@ -469,7 +469,18 @@ pub async fn inline_catalog(
             if c.inline
                 && crate::security_commands::inline_allowed(&ctx.db, ctx.owner, user, &c.name)
             {
-                commands.push(c);
+                commands.push((c.name, c.description));
+            }
+        }
+    }
+    #[cfg(feature = "python")]
+    {
+        let registry = ctx.modules.lock().unwrap();
+        for module in registry.python.values() {
+            for (name, doc) in &module.inline_handlers {
+                if crate::security_commands::inline_allowed(&ctx.db, ctx.owner, user, name) {
+                    commands.push((name.clone(), doc.clone()));
+                }
             }
         }
     }
@@ -485,14 +496,14 @@ pub async fn inline_catalog(
         .unwrap_or_default();
     let mut results = vec![];
     let mut lines = vec![];
-    for c in commands.into_iter().take(49) {
+    for (name, description) in commands.into_iter().take(49) {
         let body = crate::original::message(
             english,
             "$inline",
             "command_msg",
             &[
-                crate::output::escape(&c.name),
-                crate::output::escape(&c.description),
+                crate::output::escape(&name),
+                crate::output::escape(&description),
             ],
             &[],
         );
@@ -501,7 +512,7 @@ pub async fn inline_catalog(
                 .link_preview(false)
                 .reply_markup(ReplyMarkup::from_buttons(&[vec![Button::switch(
                     crate::original::text(english, "$inline", "run_command"),
-                    format!("{} ", c.name),
+                    format!("{} ", name),
                 )]]));
         results.push(
             Article::new(
@@ -509,17 +520,17 @@ pub async fn inline_catalog(
                     english,
                     "$inline",
                     "command",
-                    std::slice::from_ref(&c.name),
+                    std::slice::from_ref(&name),
                     &[],
                 ),
                 input,
             )
-            .description(&c.description),
+            .description(&description),
         );
         lines.push(format!(
             "🎹 <code>@{bot} {}</code> - {}\n",
-            crate::output::escape(&c.name),
-            crate::output::escape(&c.description)
+            crate::output::escape(&name),
+            crate::output::escape(&description)
         ));
     }
     let summary = Article::new(

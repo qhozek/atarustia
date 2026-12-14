@@ -429,7 +429,7 @@ def configure():
                      ModuleConfig=ModuleConfig, validators=validators, tds=identity,
                      owner=permission(1), sudo=identity, support=identity,
                      pm=permission(1 << 12), unrestricted=permission(0x1ff9),
-                     command=mark("is_command"), watcher=mark("is_watcher"),
+                     command=mark("is_command"), inline_handler=mark("is_inline_handler"), watcher=mark("is_watcher"),
                      LoadError=LoadError, SelfUnload=SelfUnload, SelfSuspend=SelfSuspend,
                      Library=Library, LibraryConfig=ModuleConfig)
     roles = ("group_owner", "group_admin_add_admins", "group_admin_change_info",
@@ -443,9 +443,10 @@ def configure():
                     get_args=get_args, escape_html=lambda text: html.escape(str(text), quote=False),
                     get_chat_id=lambda message: telegram.utils.resolve_id(message.chat_id)[0],
                     get_entity_id=lambda entity: telegram.utils.get_peer_id(entity, add_mark=False))
-    inline_types = package("ataraxia.inline.types", InlineCall=ui.InlineCall, InlineMessage=ui.InlineMessage)
+    inline_types = package("ataraxia.inline.types", InlineCall=ui.InlineCall, InlineMessage=ui.InlineMessage, InlineQuery=ui.InlineQuery)
     inline = package("ataraxia.inline", __path__=[], types=inline_types, InlineManager=ui.InlineManager,
-                     InlineCall=ui.InlineCall, InlineMessage=ui.InlineMessage)
+                     InlineCall=ui.InlineCall, InlineMessage=ui.InlineMessage, InlineQuery=ui.InlineQuery)
+    inline.screens = sys.modules["ataraxia.inline.screens"] = ui.screens
     modules = package("ataraxia.modules", __path__=[])
     libraries = package("ataraxia.libraries", __path__=[])
     package("ataraxia", __path__=[], modules=modules, inline=inline, libraries=libraries, loader=loader, utils=utils,
@@ -588,6 +589,7 @@ async def prepare(key, source, executor, origin="<file>"):
         cls, = classes
         instance = cls()
         instance._commands, instance._libraries = {}, {}
+        instance.inline_handlers = {}
         instance.__origin__ = origin
         instance.name = cls.strings.get("name", cls.__name__)
         bind(instance, executor)
@@ -617,10 +619,18 @@ async def prepare(key, source, executor, origin="<file>"):
                     if alias in commands:
                         raise LoadError(f"duplicate alias {alias}")
                     commands[alias] = method
+            if attr.endswith("_inline_handler") or getattr(method, "is_inline_handler", False):
+                name = attr.removesuffix("_inline_handler").lower()
+                if name in instance.inline_handlers:
+                    raise LoadError(f"duplicate inline handler {name}")
+                instance.inline_handlers[name] = method
             if attr == "watcher" or getattr(method, "is_watcher", False):
                 watchers.append(method)
         config = getattr(instance, "config", ModuleConfig())
-        data = dict(class_name=cls.__name__, manifest=dict(
+        handlers = {name: instance.strings.get("_ihandle_doc_" + name) or
+                    getattr(fn, "filters", {}).get(lang + "_doc") or inspect.getdoc(fn) or ""
+                    for name, fn in instance.inline_handlers.items()}
+        data = dict(class_name=cls.__name__, inline_handlers=handlers, manifest=dict(
             watchers=[dict(function=fn.__name__) for fn in watchers],
             help=dict(developer=developer[1].strip() if developer else None,
                       version=str(version) if version is not None else None),
@@ -694,6 +704,8 @@ async def invoke_handler(instance, commands, watchers, action, source, message):
             commands.clear()
             watchers.clear()
             return str(exc) or "SelfSuspend"
+    elif action == "inline_query":
+        return await instance.inline.query(source)
     elif action == "callback":
         return await instance.inline.dispatch(source)
     elif action == "command":
