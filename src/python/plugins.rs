@@ -14,6 +14,8 @@ pub const LIMIT: usize = 5 * 1024 * 1024;
 pub(crate) struct Plugin {
     pub manifest: Manifest,
     #[serde(default)]
+    has_loops: bool,
+    #[serde(default)]
     pub(crate) inline_handlers: std::collections::BTreeMap<String, String>,
     pub(crate) class_name: String,
     #[serde(skip)]
@@ -240,6 +242,7 @@ async fn install_source(
             }
         }
         let name = plugin.manifest.name.clone();
+        let activate = plugin.has_loops && plugin.suspended.is_none();
         let old = ctx
             .modules
             .lock()
@@ -249,6 +252,10 @@ async fn install_source(
         if let Some(old) = old {
             ctx.forms.lock().unwrap().invalidate_module(&name);
             release(ctx, old.token).await;
+        }
+        if activate && let Err(error) = call(ctx, "activate_loops", token, "", None).await {
+            ctx.modules.lock().unwrap().python.remove(&name);
+            return Err(error);
         }
         Ok(name)
     }
@@ -763,6 +770,7 @@ pub async fn load(
 
 #[cfg(test)]
 pub(super) async fn test_lifecycle(ctx: &Context, msg: MessageData) {
+    test_loops(ctx, msg.clone()).await.unwrap();
     let source = r#"# meta developer: @test
 # requires: meval==2.5
 __version__ = (1, 2, 3)
@@ -1123,4 +1131,89 @@ class SecondMod(loader.Module):
         .unwrap();
     assert_eq!(ctx.db.get("SecondMod", "ran"), true);
     remove(ctx, "Second").await.unwrap();
+}
+
+#[cfg(test)]
+async fn test_loops(ctx: &Context, msg: MessageData) -> Result<()> {
+    let source = r#"from .. import loader
+import asyncio
+class PeriodicMod(loader.Module):
+    strings = {"name":"Periodic"}
+
+    async def client_ready(self):
+        self.launch.start(12, label="started")
+
+    @loader.loop(interval=0.01)
+    async def launch(self, n, *, label):
+        await asyncio.sleep(.01)
+        self.set(label, n)
+        raise loader.StopLoop
+
+    @loader.loop(interval=.01,autostart=True,stop_clause="enabled")
+    async def repeat(self):
+        self.set("ticks", self.get("ticks",0)+1)
+
+    @loader.loop(interval=1)
+    async def slow(self):
+        try:
+            self.set("inside", True)
+            await asyncio.sleep(60)
+        finally:
+            self.set("finished", True)
+
+    @loader.command()
+    async def cyclecheck(self, message):
+        assert self.repeat.status
+        self.slow.start()
+        self.slow.start()
+        await asyncio.sleep(.03)
+        assert self.get("inside") and self.get("started")==12
+        self.set("enabled",False)
+
+    async def on_unload(self):
+        assert not self.slow.status and not self.repeat.status
+        self.set("unloaded",self.get("unloaded",0)+1)
+"#;
+    let read = |key| ctx.db.get("PeriodicMod", key);
+    let wait = |key: &'static str, minimum: u64| async move {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while read(key).as_u64().unwrap_or_default() < minimum {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+    };
+    install(ctx, source, None).await?;
+    wait("ticks", 2).await?;
+    wait("started", 12).await?;
+    let token = lookup(ctx, "Periodic").unwrap().token;
+    call(ctx, "command", token, "cyclecheck", Some(msg)).await?;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let ticks = read("ticks");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(ticks, read("ticks"));
+    assert!(
+        install(
+            ctx,
+            &source.replace("self.launch.start", "raise RuntimeError('failed') #"),
+            None
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(lookup(ctx, "Periodic").unwrap().token, token);
+    install(ctx, source, None).await?;
+    assert_eq!(read("finished"), true);
+    assert_eq!(read("unloaded"), 1);
+    wait("ticks", ticks.as_u64().unwrap() + 2).await?;
+    clear_locked(ctx, false).await?;
+    let before = read("ticks").as_u64().unwrap();
+    startup(ctx).await;
+    wait("ticks", before + 2).await?;
+    remove(ctx, "Periodic").await?;
+    assert_eq!(read("unloaded"), 3);
+    let after = read("ticks");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(after, read("ticks"));
+    Ok(())
 }

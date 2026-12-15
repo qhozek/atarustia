@@ -40,6 +40,7 @@ fn snapshot(message: &Message) -> MessageData {
 }
 
 #[pyclass(frozen)]
+#[derive(Clone)]
 struct Bridge {
     #[pyo3(get)]
     owner: i64,
@@ -64,6 +65,7 @@ struct Bridge {
     db: Arc<Database>,
     runtime: Handle,
     cancel: CancellationToken,
+    background: Option<CancellationToken>,
 }
 
 pub(crate) struct Evaluation {
@@ -95,6 +97,8 @@ fn load(py: Python<'_>, root: PathBuf) -> PyResult<Py<PyAny>> {
     PyModule::from_code(py, &api, c"bridge_botapi.py", c"bridge_botapi")?;
     let inline = CString::new(include_str!("bridge_inline.py")).unwrap();
     PyModule::from_code(py, &inline, c"bridge_inline.py", c"bridge_inline")?;
+    let loops = CString::new(include_str!("bridge_loops.py")).unwrap();
+    PyModule::from_code(py, &loops, c"bridge_loops.py", c"bridge_loops")?;
     let plugins = CString::new(include_str!("plugins.py")).unwrap();
     PyModule::from_code(py, &plugins, c"plugins.py", c"bridge_plugins")?;
     let source = CString::new(include_str!("runtime.py")).unwrap();
@@ -241,6 +245,7 @@ async fn submit(
                 db: ctx.db.clone(),
                 runtime: Handle::current(),
                 cancel: cancel.clone(),
+                background: (action == "activate_loops").then(|| ctx.stop.child_token()),
             },
             action,
             token,

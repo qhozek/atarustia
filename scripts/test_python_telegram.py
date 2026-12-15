@@ -489,6 +489,122 @@ class MarkdownMod(loader.Module):
             await run("unload")
         self.assertEqual(instance.closed,2)
 
+    async def test_loader_loops(self):
+        import bridge_loops as loops
+        from types import SimpleNamespace
+        sys.modules["bridge_telegram"] = api
+        import plugins
+        plugins.configure()
+        from ataraxia import loader
+        from ataraxia.types import StopLoop
+
+        self.assertIs(loader.StopLoop, StopLoop)
+        class Counter:
+            def __init__(self):
+                self.client = SimpleNamespace(_bridge=SimpleNamespace(cancelled=lambda: False))
+                self.values, self.calls = {}, []
+                self.get, self.set = self.values.get, self.values.__setitem__
+                self.ready = asyncio.Event()
+                self.cleaned = asyncio.Event()
+                self._loops = [self.poll, self.manual]
+
+            @loader.loop(.01, wait_before=True, autostart=True, stop_clause="enabled")
+            async def poll(self):
+                self.calls.append(loops.transport.get())
+                if len(self.calls) == 1:
+                    raise RuntimeError("retry")
+                raise StopLoop
+
+            @loader.loop()
+            async def manual(self, n, *, label):
+                self.calls.append((n, label))
+                self.ready.set()
+                try:
+                    await asyncio.sleep(60)
+                finally:
+                    self.cleaned.set()
+
+        one, two = Counter(), Counter()
+        self.assertIsInstance(one.poll, loader.InfiniteLoop)
+        self.assertIsNot(one.poll, two.poll)
+        self.assertEqual(one.manual.interval, 5)
+        first = SimpleNamespace(cancel_background=lambda: None)
+        second = SimpleNamespace(cancel_background=lambda: None)
+        self.assertFalse(one.poll.status)
+        with self.assertLogs("bridge_loops", level="WARNING"):
+            loops.activate(one, first)
+            loops.activate(two, second)
+            await asyncio.sleep(0)
+            self.assertTrue(one.poll.status)
+            self.assertTrue(one.get("enabled"))
+            self.assertFalse(one.calls)
+            two.set("enabled", False)
+            await asyncio.wait_for(asyncio.gather(one.poll._task, two.poll._task), 2)
+        self.assertEqual(one.calls, [first, first])
+        self.assertFalse(two.calls)
+        self.assertFalse(one.poll.status)
+        one.manual.start(3, label="first")
+        one.manual.start(4, label="ignored")
+        await asyncio.wait_for(one.ready.wait(), 2)
+        await one.manual.stop()
+        self.assertTrue(one.cleaned.is_set())
+        self.assertFalse(one.manual.status)
+        self.assertTrue(await one.manual.stop())
+        one.ready.clear()
+        one.cleaned.clear()
+        one.manual.start(5, label="restart")
+        await asyncio.wait_for(one.ready.wait(), 2)
+        await loops.shutdown(one)
+        await loops.shutdown(two)
+        self.assertTrue(one.cleaned.is_set())
+        self.assertEqual(one.calls[2:], [(3,"first"), (5,"restart")])
+        one.manual.start(6, label="unloaded")
+        self.assertFalse(one.manual.status)
+
+    async def test_pyloop_example(self):
+        import json
+        from types import SimpleNamespace
+        sys.modules["bridge_telegram"] = api
+        import plugins
+        plugins.configure()
+        self.transport.prefix, self.transport.language = "!", "ru"
+        self.transport.loop_bridge = lambda: self.transport
+        self.transport.cancelled = lambda: False
+        self.transport.cancel_background = lambda: None
+        executor = SimpleNamespace(client=self.client, db=SimpleNamespace(
+            get=lambda ns, key, default: default), tg_id=42)
+        source = (Path(__file__).resolve().parents[1] / "examples/PyLoop.py").read_text(
+            encoding="utf-8")
+
+        async def run(action, arg=""):
+            return await plugins.dispatch(executor, action, 93, arg, self.msg)
+
+        info = json.loads(await run("prepare", source))
+        self.assertTrue(info["has_loops"])
+        instance = plugins._instances[(42, 93)][0]
+        self.transport.active_plugins = [93]
+        executor._modules = {}
+        scope = plugins._current.set(plugins.Registry(executor))
+        try:
+            await run("install")
+            self.assertFalse(instance.counter.status)
+            await run("activate_loops")
+            async with asyncio.timeout(3):
+                while not instance.ticks:
+                    await asyncio.sleep(.02)
+            self.msg.message = "!pyloop stop"
+            await run("command", "pyloop")
+            self.assertFalse(instance.counter.status)
+            self.assertIn("остановлен", self.transport.requests[-1].message)
+            self.msg.message = "!pyloop start"
+            await run("command", "pyloop")
+            self.assertTrue(instance.counter.status)
+            self.assertIn("работает", self.transport.requests[-1].message)
+        finally:
+            await run("unload")
+        plugins._current.reset(scope)
+        self.assertFalse(instance.counter.status)
+
     async def test_history(self):
         history = await self.client.get_messages(23, limit=1)
         self.assertEqual(history[0].message, "prior")

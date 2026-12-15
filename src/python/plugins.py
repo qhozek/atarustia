@@ -17,6 +17,7 @@ import types
 
 import bridge_telegram as telegram
 import bridge_inline as ui
+import bridge_loops as loops
 
 _instances = {}
 
@@ -249,6 +250,8 @@ class Registry:
             if record is None:
                 continue
             instance, commands, watchers = record
+            if instance._loops:
+                instance._loop_registry = self
             self.modules.append(instance)
             self._by_name[instance.name.casefold()] = instance
             self._by_name[type(instance).__name__.casefold()] = instance
@@ -289,6 +292,15 @@ class Registry:
                 return command, None
             name, args = target[0].casefold(), target[1:] + args
         return " ".join([name, *args]), self.commands.get(name)
+
+
+class LoopRegistry:
+    """Follow current registrations without pinning a previous plugin revision."""
+    def __init__(self, instance):
+        self.instance = instance
+
+    def __getattr__(self, name):
+        return getattr(self.instance._loop_registry, name)
 
 
 class Module:
@@ -429,6 +441,7 @@ def configure():
                      ModuleConfig=ModuleConfig, validators=validators, tds=identity,
                      owner=permission(1), sudo=identity, support=identity,
                      pm=permission(1 << 12), unrestricted=permission(0x1ff9),
+                     loop=loops.loop, InfiniteLoop=loops.InfiniteLoop, StopLoop=loops.StopLoop,
                      command=mark("is_command"), inline_handler=mark("is_inline_handler"), watcher=mark("is_watcher"),
                      LoadError=LoadError, SelfUnload=SelfUnload, SelfSuspend=SelfSuspend,
                      Library=Library, LibraryConfig=ModuleConfig)
@@ -450,9 +463,10 @@ def configure():
     inline.botapi.InlineQuery = ui.InlineQuery
     inline.botapi.CallbackQuery = ui.InlineCall
     inline.screens = sys.modules["ataraxia.inline.screens"] = ui.screens
+    api_types = package("ataraxia.types", StopLoop=loops.StopLoop, Module=Module, Library=Library)
     modules = package("ataraxia.modules", __path__=[])
     libraries = package("ataraxia.libraries", __path__=[])
-    package("ataraxia", __path__=[], modules=modules, inline=inline, libraries=libraries, loader=loader, utils=utils,
+    package("ataraxia", __path__=[], modules=modules, types=api_types, inline=inline, libraries=libraries, loader=loader, utils=utils,
             validators=validators)
 
 
@@ -593,6 +607,7 @@ async def prepare(key, source, executor, origin="<file>"):
         instance = cls()
         instance._commands, instance._libraries = {}, {}
         instance.inline_handlers = {}
+        instance._loops = []
         instance.__origin__ = origin
         instance.name = cls.strings.get("name", cls.__name__)
         bind(instance, executor)
@@ -608,6 +623,9 @@ async def prepare(key, source, executor, origin="<file>"):
             if isinstance(getattr(cls, attr, None), property):
                 continue
             method = getattr(instance, attr)
+            if isinstance(method, loops.InfiniteLoop):
+                instance._loops.append(method)
+                continue
             if not callable(method):
                 continue
             if getattr(method, "is_command", False) or attr.endswith("cmd"):
@@ -633,7 +651,7 @@ async def prepare(key, source, executor, origin="<file>"):
         handlers = {name: instance.strings.get("_ihandle_doc_" + name) or
                     getattr(fn, "filters", {}).get(lang + "_doc") or inspect.getdoc(fn) or ""
                     for name, fn in instance.inline_handlers.items()}
-        data = dict(class_name=cls.__name__, inline_handlers=handlers, manifest=dict(
+        data = dict(class_name=cls.__name__, has_loops=bool(instance._loops), inline_handlers=handlers, manifest=dict(
             watchers=[dict(function=fn.__name__) for fn in watchers],
             help=dict(developer=developer[1].strip() if developer else None,
                       version=str(version) if version is not None else None),
@@ -667,6 +685,8 @@ async def dispatch(executor, action, token, source, message):
         return await prepare(key, source, executor)
     instance, commands, watchers = _instances[key]
     try:
+        if action in ("unload", "discard"):
+            await loops.shutdown(instance)
         if action == "discard":
             return
         bind(instance, executor)
@@ -695,7 +715,14 @@ async def dispatch(executor, action, token, source, message):
 
 
 async def invoke_handler(instance, commands, watchers, action, source, message):
-    if action == "inline_unload":
+    if action == "activate_loops":
+        instance._loop_registry = _current.get()
+        registry = _current.set(LoopRegistry(instance))
+        try:
+            loops.activate(instance, instance.client._bridge.loop_bridge())
+        finally:
+            _current.reset(registry)
+    elif action == "inline_unload":
         await instance.inline.unload(source)
     elif action == "unload":
         for unit in list(instance.inline.hooks):

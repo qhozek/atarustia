@@ -1,5 +1,7 @@
 """Account-scoped Python execution. Telegram transport stays in Rust."""
 import asyncio
+import threading
+import bridge_loops as loops
 import json
 import sys
 from dataclasses import dataclass
@@ -20,6 +22,11 @@ def configure(root):
     if version("meval") != "2.5" or not Path(meval.__file__).resolve().is_relative_to(root):
         raise RuntimeError("expected meval==2.5 in ATARUSTIA_PYTHON venv")
     telegram.configure(root)
+    global _worker
+    _worker = asyncio.new_event_loop()
+    _worker.set_task_factory(loops.track_task)
+    sys.stdout = bridge_eval.Output(sys.stdout)
+    threading.Thread(target=_worker.run_forever, name="atarustia-asyncio", daemon=True).start()
     if telegram.enabled:
         bridge_plugins.configure()
 
@@ -107,6 +114,18 @@ class ModuleDatabase(Database):
         self._bridge.write(owner, key, json.dumps(value, allow_nan=False))
 
 
+class InvocationBridge:
+    """Stored client and database references resolve the caller's current transport."""
+    def __init__(self, owner):
+        self.owner = owner
+
+    def __getattr__(self, key):
+        current = loops.transport.get()
+        if current.owner != self.owner:
+            raise RuntimeError("foreign account context")
+        return getattr(current, key)
+
+
 class Executor:
     def __init__(self, bridge, modules, token):
         self.tg_id = bridge.owner
@@ -141,7 +160,8 @@ async def cancellable(bridge, coroutine):
 
 
 async def invoke(bridge, source, current, replied, modules, action, token):
-    executor = Executor(bridge, modules, token)
+    loops.transport.set(bridge)
+    executor = Executor(InvocationBridge(bridge.owner), modules, token)
     client = executor.client
     if action != "eval":
         try:
@@ -165,12 +185,16 @@ async def invoke(bridge, source, current, replied, modules, action, token):
     ))
 
 
-def run(*args):
-    original = sys.stdout
-    sys.stdout = bridge_eval.Output(original)
+async def scoped(*args):
+    group = set()
+    loops.children.set(group)
     try:
-        result = asyncio.run(invoke(*args))
+        result = await invoke(*args)
         context = bridge_plugins.context_for(args[0].owner, args[-1])
         return result, context[0].event_mask() if context else 0
     finally:
-        sys.stdout = original
+        await loops.cancel_children(group)
+
+
+def run(*args):
+    return asyncio.run_coroutine_threadsafe(scoped(*args), _worker).result()

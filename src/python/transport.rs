@@ -203,6 +203,22 @@ impl Bridge {
         self.allow_library_fetch
     }
 
+    fn loop_bridge(&self) -> PyResult<Self> {
+        let cancel = self
+            .background
+            .clone()
+            .ok_or_else(|| PyRuntimeError::new_err("loop activation required"))?;
+        Ok(Self {
+            cancel,
+            background: None,
+            forms: None,
+            allow_library_fetch: false,
+            ..self.clone()
+        })
+    }
+    fn cancel_background(&self) {
+        self.cancel.cancel();
+    }
     fn cancelled(&self) -> bool {
         self.cancel.is_cancelled()
     }
