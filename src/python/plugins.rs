@@ -472,11 +472,47 @@ pub async fn watch(ctx: &Context, m: &Message, edited: bool) {
     }
 }
 
-fn loaded_card(ctx: &Context, mut card: crate::forms::Screen) -> crate::forms::Screen {
+fn command_emoji(ctx: &Context) -> String {
+    let saved = crate::screens::saved_config(ctx, "Loader");
+    let emoji = saved["command_emoji"]
+        .as_str()
+        .unwrap_or(crate::screens::COMMAND_EMOJI);
+    crate::original::emoji_html(
+        emoji,
+        ctx.db
+            .get("RustRuntime", "premium")
+            .as_bool()
+            .unwrap_or(false),
+    )
+}
+
+fn loaded_card(
+    ctx: &Context,
+    mut card: crate::forms::Screen,
+    origin: Option<&str>,
+) -> crate::forms::Screen {
     use rand::seq::SliceRandom;
     let faces = ["ヽ(๑◠ܫ◠๑)ﾉ", "(◕ᴥ◕ʋ)", "(✿◠‿◠)", "(▰˘◡˘▰)"];
     let face = faces.choose(&mut rand::thread_rng()).unwrap();
     let top = ctx.original("loader", "loaded", &[face.to_string()]);
+    if let Some(url) = origin.filter(|url| crate::commands::python_link(url))
+        && crate::screens::saved_config(ctx, "Loader")["share_link"] == true
+    {
+        let link = ctx.original("loader", "modlink", &[crate::output::escape(url)]);
+        card.text.push_str(&format!("\n\n{link}"));
+        if let Some(last) = card.pages.last_mut() {
+            if last.encode_utf16().count() + link.encode_utf16().count() + 2
+                <= crate::output::MESSAGE_LIMIT
+            {
+                last.push_str(&format!("\n\n{link}"));
+            } else {
+                card.pages.push(link.clone());
+            }
+        }
+        if let Some(body) = &mut card.rich_html {
+            body.push_str(&format!("<br><br>{link}"));
+        }
+    }
     card.text = format!("{top}\n\n{}", card.text);
     if let Some(page) = card.pages.first_mut() {
         let combined = format!("{top}\n\n{page}");
@@ -547,10 +583,11 @@ async fn install_requirements(
         return Ok(());
     }
     if let Some(message) = message {
+        let emoji = command_emoji(ctx);
         let packages = plan
             .missing
             .iter()
-            .map(|name| format!("<code>{}</code>", crate::output::escape(name)))
+            .map(|name| format!("{emoji} <code>{}</code>", crate::output::escape(name)))
             .collect::<Vec<_>>()
             .join("\n");
         ctx.answer_html(
@@ -630,8 +667,9 @@ fn summary(ctx: &Context, total: usize, failed: &[&str]) -> String {
     );
     if !failed.is_empty() {
         let mut lines = String::new();
+        let emoji = command_emoji(ctx);
         for url in failed {
-            let line = format!("<code>{}</code>", crate::output::escape(url));
+            let line = format!("{emoji} <code>{}</code>", crate::output::escape(url));
             if lines.encode_utf16().count() + line.encode_utf16().count()
                 > crate::output::MESSAGE_LIMIT.saturating_sub(300)
             {
@@ -756,7 +794,7 @@ pub async fn load(
         ..Default::default()
     };
     let card = crate::help::build(ctx, ctx.owner, Some(message), &state).await?;
-    if crate::help::deliver(ctx, message, loaded_card(ctx, card))
+    if crate::help::deliver(ctx, message, loaded_card(ctx, card, origin))
         .await
         .is_err()
     {
@@ -787,13 +825,30 @@ class SampleMod(loader.Module):
     def __init__(self):
         self.config = loader.ModuleConfig(
             loader.ConfigValue("limit", 3, "Count", validator=loader.validators.Integer(minimum=1),
-                               on_change=self.changed))
+                               on_change=self.changed, folder="General"),
+            loader.ConfigValue("code", "Ab", validator=loader.validators.RegExp("^[A-Z]")),
+            loader.ConfigValue("badge", "👩🏽‍💻", validator=loader.validators.Emoji(length=1)),
+            loader.ConfigValue("entity", "t.me/hello", validator=loader.validators.EntityLike()),
+            loader.ConfigValue("media", ["https://example.org/a"], validator=loader.validators.RandomLink()),
+            loader.ConfigValue("pin", 12, validator=loader.validators.Integer(digits=2)),
+            loader.ConfigValue("pairs", ["a","b"], validator=loader.validators.Series(fixed_len=2)))
 
     async def changed(self):
         self.set("changed", self.config["limit"])
 
     async def client_ready(self, client, db):
         assert self.client is client and self.db is db
+        assert self.config["entity"] == "@hello"
+        validator = loader.validators.Integer(digits=2)
+        assert validator.internal_id == "Integer" and validator.doc["ru"]
+        assert validator.validate("33") == 33
+        try:
+            validator.validate("1")
+        except loader.validators.ValidationError:
+            pass
+        else:
+            raise AssertionError("digit limit ignored")
+        assert str(self.config["media"]) == "https://example.org/a"
         self.set("origin", self.__origin__)
         self.saved_client, self.saved_db = client, db
         self.set("ready", self.get("ready", 0) + 1)
@@ -900,6 +955,17 @@ class SampleMod(loader.Module):
     assert!(ctx.modules.lock().unwrap().has_command("sam"));
     let token = lookup(ctx, "Sample").unwrap().token;
     super::inline::test_inline(ctx, token).await.unwrap();
+    let sample = crate::config_ui::modules(ctx)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.name == "Sample")
+        .unwrap();
+    assert_eq!(sample.folders["limit"], "General");
+    assert!(crate::screens::set_config(ctx, "Sample", "code", "abc".into()).is_err());
+    assert!(crate::screens::set_config(ctx, "Sample", "pin", 1.into()).is_err());
+    assert!(
+        crate::screens::set_config(ctx, "Sample", "pairs", serde_json::json!(["one"])).is_err()
+    );
     test_registry(ctx, msg.clone()).await;
 
     call(ctx, "command", token, "sample", Some(msg.clone()))
@@ -923,6 +989,7 @@ class SampleMod(loader.Module):
         crate::help::build(ctx, ctx.owner, None, &state)
             .await
             .unwrap(),
+        None,
     );
     assert!(
         card.text.contains("@test") && card.text.contains("sample"),
@@ -930,6 +997,15 @@ class SampleMod(loader.Module):
         card.text
     );
     assert!(card.rich_html.unwrap().contains("v1.2.3"));
+    let origin = "https://example.org/sample.py";
+    let card = loaded_card(ctx, Default::default(), Some(origin));
+    assert!(!card.text.contains(origin));
+    crate::screens::set_config(ctx, "Loader", "share_link", true.into()).unwrap();
+    assert!(
+        loaded_card(ctx, Default::default(), Some(origin))
+            .text
+            .contains(origin)
+    );
     assert!(
         install(ctx, "# requires: meval>9999\nraise Exception()", None)
             .await
@@ -1091,7 +1167,7 @@ class DoubleLib(loader.Library):
     async def init(self):
         self._lib_set("starts", self._lib_get("starts", 0) + 1)
         self.config = loader.LibraryConfig(
-            loader.ConfigValue("factor", 2, "Multiplier",
+            loader.ConfigValue("factor", 2, "Multiplier", folder="Math",
                 validator=loader.validators.Integer(minimum=1), on_change=self.changed))
     async def changed(self):
         self._lib_set("changed", self.config["factor"])
@@ -1145,6 +1221,7 @@ class DoubleLib(loader.Library):
     let lib = list.iter().find(|m| m.name == "DoubleLib").unwrap();
     assert_eq!(lib.kind, "library");
     assert_eq!(lib.docs["factor"], "Multiplier");
+    assert_eq!(lib.folders["factor"], "Math");
     assert_eq!(lib.defaults["factor"], 2);
     assert!(crate::screens::set_config(ctx, "DoubleLib", "factor", 0.into()).is_err());
     crate::config_ui::fast_config(ctx, "DoubleLib factor 4", None).unwrap();

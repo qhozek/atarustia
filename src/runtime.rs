@@ -305,6 +305,9 @@ pub async fn run_with_modules(
         if let Some(t) = &token {
             secrets.push(t.clone());
         }
+        if let Some(phone) = me.phone() {
+            logs.add_phone(phone);
+        }
         for secret in &secrets {
             logs.add_secret(secret.clone());
         }
@@ -499,8 +502,8 @@ async fn account_loop(mut connection: Connection, context: Arc<Context>) -> Resu
                 {
                     let text = context.logs.redact(String::from_utf8(bytes)
                         .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()));
-                    let errors = text.lines().filter(|l| l.contains("ERROR") || l.contains("WARN"))
-                        .collect::<Vec<_>>().join("\n");
+                    let config = crate::presentation::PingConfig::load(&context.db).unwrap_or_default();
+                    let errors = crate::logs::telegram_lines(&text, &config, context.owner, &context.account);
                     let hash = crate::modules::digest(errors.as_bytes());
                     if !errors.is_empty() && hash != log_hash {
                         log_hash = hash;

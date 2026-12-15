@@ -11,6 +11,10 @@ pub const PING_TEMPLATE: &str = "<blockquote><emoji document_id=5920515922505765
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PingConfig {
+    pub force_send_all: bool,
+    pub tglog_level: String,
+    pub ignore_common: bool,
+    pub disable_internet_warn: bool,
     pub custom_message: String,
     pub rich_mode: bool,
     pub hint: Option<String>,
@@ -22,6 +26,10 @@ pub struct PingConfig {
 impl Default for PingConfig {
     fn default() -> Self {
         Self {
+            force_send_all: false,
+            tglog_level: "ERROR".into(),
+            ignore_common: true,
+            disable_internet_warn: false,
             custom_message: PING_TEMPLATE.into(),
             rich_mode: false,
             hint: None,
@@ -38,7 +46,7 @@ impl PingConfig {
         let config = if saved.is_null() {
             Self::default()
         } else {
-            serde_json::from_value(saved)?
+            serde_json::from_value(crate::screens::select_banners(saved, false)?)?
         };
         Ok(config)
     }

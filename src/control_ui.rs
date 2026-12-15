@@ -447,7 +447,7 @@ const LEVELS: [(&str, i32); 6] = [
     ("⚠️ Debug", 10),
     ("🧑‍💻 All", 0),
 ];
-fn level(s: &str) -> Option<i32> {
+pub(crate) fn level(s: &str) -> Option<i32> {
     match s.to_ascii_uppercase().as_str() {
         "CRITICAL" | "FATAL" => Some(50),
         "ERROR" => Some(40),

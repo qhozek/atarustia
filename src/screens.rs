@@ -62,9 +62,16 @@ pub(crate) fn saved_config(ctx: &Context, module: &str) -> Value {
 }
 
 pub fn set_config(ctx: &Context, module: &str, key: &str, value: Value) -> Result<()> {
-    let (mut config, _, validators) = config_data(ctx, module)?;
+    let (mut config, defaults, validators) = config_data(ctx, module)?;
     let old = config.clone();
-    let value = if let Some(v) = validators.get(key) {
+    let value = if module == crate::info::MODULE
+        && matches!(key, "banner_url" | "help_banner_url")
+        && value == ""
+    {
+        value
+    } else if value.is_null() && defaults.get(key).is_some_and(Value::is_null) {
+        Value::Null
+    } else if let Some(v) = validators.get(key) {
         v.validate(crate::config_ui::config_value(value, Some(v)))?
     } else {
         value
@@ -75,13 +82,18 @@ pub fn set_config(ctx: &Context, module: &str, key: &str, value: Value) -> Resul
     anyhow::ensure!(object.contains_key(key), "unknown config key");
     object.insert(key.into(), value);
     if module == crate::info::MODULE {
-        serde_json::from_value::<crate::info::Config>(config.clone())?.validate()?;
+        serde_json::from_value::<crate::info::Config>(select_banners(config.clone(), true)?)?
+            .validate()?;
     }
     if module == crate::update_ui::MODULE {
         let _: crate::update_ui::Config = serde_json::from_value(config.clone())?;
     }
     if module == "Tester" {
-        serde_json::from_value::<crate::presentation::PingConfig>(config.clone())?.validate()?;
+        serde_json::from_value::<crate::presentation::PingConfig>(select_banners(
+            config.clone(),
+            false,
+        )?)?
+        .validate()?;
     }
     let notify = old != config && ctx.modules.lock().unwrap().package(module).is_some();
     let namespace = config_namespace(ctx, module);
@@ -131,13 +143,86 @@ pub fn apply_config(
     };
     set_config(ctx, module, key, value)
 }
+pub(crate) const COMMAND_EMOJI: &str = "<tg-emoji emoji-id=5197195523794157505>▫️</tg-emoji>";
 type ConfigData = (
     Value,
     Value,
     std::collections::BTreeMap<String, crate::validators::Validator>,
 );
+fn links() -> crate::validators::Validator {
+    use crate::validators::Validator;
+    Validator::Series {
+        item: Box::new(Validator::Link),
+        min_len: Some(1),
+        max_len: None,
+    }
+}
+
+// Preserve lists in storage and the editor. Only a rendered card needs one URL.
+pub(crate) fn select_banners(mut config: Value, info: bool) -> Result<Value> {
+    use rand::seq::SliceRandom;
+    for key in ["banner_url", "help_banner_url"] {
+        if let Some(items) = config[key].as_array() {
+            for item in items {
+                let url = item.as_str().context("expected banner URL")?;
+                if info {
+                    crate::info::validate_banner(url)?;
+                } else {
+                    crate::validators::Validator::Link.validate(item.clone())?;
+                }
+            }
+            config[key] = items
+                .choose(&mut rand::thread_rng())
+                .context("empty banner list")?
+                .clone();
+        }
+    }
+    Ok(config)
+}
+
+fn banner_values(saved: &Value, mut values: Value) -> Value {
+    for key in ["banner_url", "help_banner_url"] {
+        if saved[key].is_array() {
+            values[key] = saved[key].clone();
+        } else if values[key].as_str().is_some_and(|s| !s.is_empty()) {
+            values[key] = serde_json::json!([values[key]]);
+        }
+    }
+    values
+}
+
 pub fn config_data(ctx: &Context, module: &str) -> Result<ConfigData> {
     use crate::validators::Validator;
+    if module == "Loader" || module == "Executor" {
+        let (defaults, validators) = if module == "Loader" {
+            (
+                serde_json::json!({"share_link": false, "command_emoji": COMMAND_EMOJI}),
+                std::collections::BTreeMap::from([("share_link".into(), Validator::Boolean)]),
+            )
+        } else {
+            (
+                serde_json::json!({"FLOOD_WAIT_PROTECT": 2, "hide_phone": true}),
+                std::collections::BTreeMap::from([
+                    (
+                        "FLOOD_WAIT_PROTECT".into(),
+                        Validator::Integer {
+                            min: Some(0),
+                            max: None,
+                        },
+                    ),
+                    ("hide_phone".into(), Validator::Boolean),
+                ]),
+            )
+        };
+        let mut values = defaults.clone();
+        let saved = saved_config(ctx, module);
+        for (key, value) in values.as_object_mut().unwrap() {
+            if let Some(old) = saved.get(key) {
+                *value = old.clone();
+            }
+        }
+        return Ok((values, defaults, validators));
+    }
     if module == crate::update_ui::MODULE {
         return Ok((
             serde_json::to_value(crate::update_ui::Config::load(&ctx.db)?)?,
@@ -147,9 +232,17 @@ pub fn config_data(ctx: &Context, module: &str) -> Result<ConfigData> {
     }
     if module == crate::info::MODULE {
         return Ok((
-            serde_json::to_value(crate::info::Config::load(&ctx.db)?)?,
-            serde_json::to_value(crate::info::Config::default())?,
+            banner_values(
+                &saved_config(ctx, module),
+                serde_json::to_value(crate::info::Config::load(&ctx.db)?)?,
+            ),
+            banner_values(
+                &Value::Null,
+                serde_json::to_value(crate::info::Config::default())?,
+            ),
             std::collections::BTreeMap::from([
+                ("banner_url".into(), links()),
+                ("help_banner_url".into(), links()),
                 ("rich_mode".into(), Validator::Boolean),
                 ("quote_media".into(), Validator::Boolean),
                 ("invert_media".into(), Validator::Boolean),
@@ -175,9 +268,34 @@ pub fn config_data(ctx: &Context, module: &str) -> Result<ConfigData> {
     }
     if module == "Tester" {
         return Ok((
-            serde_json::to_value(crate::presentation::PingConfig::load(&ctx.db)?)?,
+            banner_values(
+                &saved_config(ctx, module),
+                serde_json::to_value(crate::presentation::PingConfig::load(&ctx.db)?)?,
+            ),
             serde_json::to_value(crate::presentation::PingConfig::default())?,
             std::collections::BTreeMap::from([
+                ("banner_url".into(), links()),
+                ("force_send_all".into(), Validator::Boolean),
+                ("ignore_common".into(), Validator::Boolean),
+                ("disable_internet_warn".into(), Validator::Boolean),
+                (
+                    "hint".into(),
+                    Validator::String {
+                        min_len: None,
+                        max_len: None,
+                    },
+                ),
+                (
+                    "tglog_level".into(),
+                    Validator::Choice {
+                        values: [
+                            "ALL", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "DISABLE",
+                        ]
+                        .into_iter()
+                        .map(Value::from)
+                        .collect(),
+                    },
+                ),
                 ("rich_mode".into(), Validator::Boolean),
                 ("quote_media".into(), Validator::Boolean),
                 ("invert_media".into(), Validator::Boolean),

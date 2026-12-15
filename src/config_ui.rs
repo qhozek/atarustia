@@ -186,7 +186,7 @@ fn inner(v: Option<&Validator>) -> (Option<&Validator>, bool) {
 pub fn kind(v: Option<&Validator>) -> &'static str {
     match v {
         Some(Validator::Boolean) => "Boolean",
-        Some(Validator::Integer { .. }) => "Integer",
+        Some(Validator::Integer { .. } | Validator::FixedInteger { .. }) => "Integer",
         Some(Validator::Float { .. }) => "Float",
         Some(Validator::String { .. }) => "String",
         Some(Validator::Choice { .. }) => "Choice",
@@ -194,6 +194,8 @@ pub fn kind(v: Option<&Validator>) -> &'static str {
         Some(Validator::Series { .. }) => "Series",
         Some(Validator::Link) => "Link",
         Some(Validator::TelegramId) => "TelegramID",
+        Some(Validator::EntityLike | Validator::RegExp { .. }) => "RegExp",
+        Some(Validator::Emoji { .. }) => "Emoji",
         Some(Validator::Union { .. }) => "Union",
         Some(Validator::None) => "NoneType",
         Some(Validator::Hidden { inner }) => kind(Some(inner)),
@@ -506,7 +508,9 @@ pub fn render(modules: &[Module], state: &State, ui: Ui) -> Result<Screen> {
         }
         if !folders.is_empty() {
             let mut entries = vec![];
-            for (f, n) in &folders {
+            let mut sorted = folders.iter().collect::<Vec<_>>();
+            sorted.sort_by_key(|(name, _)| name.to_lowercase());
+            for (f, n) in sorted {
                 let tap = c.tap(
                     *f,
                     State {
@@ -686,7 +690,7 @@ pub fn render(modules: &[Module], state: &State, ui: Ui) -> Result<Screen> {
     }
     facts.push((ui.text("default"), ui.value(default, k, masked, 48)));
     let range = match v {
-        Some(Validator::Integer { min, max }) => {
+        Some(Validator::Integer { min, max } | Validator::FixedInteger { min, max, .. }) => {
             bounds(min.map(|v| v as f64), max.map(|v| v as f64))
         }
         Some(Validator::Float { min, max }) => bounds(*min, *max),
@@ -814,7 +818,8 @@ pub fn render(modules: &[Module], state: &State, ui: Ui) -> Result<Screen> {
                     c.add(row(chunk, "left"));
                 }
             }
-            Some(Validator::Integer { .. }) | Some(Validator::Float { .. }) => {
+            Some(Validator::Integer { .. } | Validator::FixedInteger { .. })
+            | Some(Validator::Float { .. }) => {
                 let integer = k == "Integer";
                 let current = value.as_f64().or_else(|| default.as_f64()).unwrap_or(0.);
                 let steps: [f64; 4] = if integer {
@@ -934,7 +939,7 @@ fn bounds(min: Option<f64>, max: Option<f64>) -> String {
         _ => String::new(),
     }
 }
-fn validator_doc(ui: Ui, validator: &Validator) -> String {
+pub(crate) fn validator_doc(ui: Ui, validator: &Validator) -> String {
     let t = |key| crate::original::text(ui.english, "$validators", key);
     match validator {
         Validator::String { min_len, max_len } => match (min_len, max_len) {
@@ -966,6 +971,29 @@ fn validator_doc(ui: Ui, validator: &Validator) -> String {
         Validator::Hidden { inner } => validator_doc(ui, inner),
         Validator::Link => t("link"),
         Validator::TelegramId => "Telegram ID".into(),
+        Validator::EntityLike => t("entity_like"),
+        Validator::FixedInteger { digits, .. } => t("integer")
+            .replace("{sign}", "")
+            .replace("{digits}", &digits.to_string()),
+        Validator::RegExp {
+            regex, description, ..
+        } => description
+            .as_str()
+            .or_else(|| description[if ui.english { "en" } else { "ru" }].as_str())
+            .or_else(|| description["en"].as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| t("regex").replace("{regex}", regex)),
+        Validator::Emoji { min_len, max_len } => match (min_len, max_len) {
+            (Some(a), Some(b)) if a == b => {
+                t("emoji_fixed_len").replace("{length}", &a.to_string())
+            }
+            (Some(a), Some(b)) => t("emoji_len_range")
+                .replace("{min_len}", &a.to_string())
+                .replace("{max_len}", &b.to_string()),
+            (Some(a), _) => t("emoji_min_len").replace("{min_len}", &a.to_string()),
+            (_, Some(b)) => t("emoji_max_len").replace("{max_len}", &b.to_string()),
+            _ => t("emoji"),
+        },
         Validator::None => t("empty"),
         Validator::Union { items } => format!(
             "{}{}",
@@ -1188,7 +1216,14 @@ pub fn mutate(
         }
         _ => anyhow::bail!("not a parameter change"),
     };
-    let value = if let Some(v) = module.validators.get(p) {
+    let value = if module.name == crate::info::MODULE
+        && matches!(p, "banner_url" | "help_banner_url")
+        && value == ""
+    {
+        value
+    } else if value.is_null() && module.defaults[p].is_null() {
+        Value::Null
+    } else if let Some(v) = module.validators.get(p) {
         v.validate(config_value(value, Some(v)))?
     } else {
         value
@@ -1239,6 +1274,8 @@ pub fn modules(ctx: &crate::commands::Context) -> Result<Vec<Module>> {
         crate::update_ui::MODULE,
         "Settings",
         "Tester",
+        "Executor",
+        "Loader",
     ] {
         let (values, defaults, validators) = crate::screens::config_data(ctx, name)?;
         let mut docs = BTreeMap::new();
@@ -1251,6 +1288,20 @@ pub fn modules(ctx: &crate::commands::Context) -> Result<Vec<Module>> {
                 ("ataraxiaInfo", "custom_message") => Some(("ataraxia_info", "_cfg_cst_msg")),
                 ("ataraxiaInfo", "rich_mode") => Some(("ataraxia_info", "_cfg_rich_mode")),
                 ("ataraxiaInfo", "banner_url") => Some(("ataraxia_info", "_cfg_banner")),
+                ("Executor", "FLOOD_WAIT_PROTECT") => Some(("executor", "fw_protect")),
+                ("Executor", "hide_phone") => Some(("executor", "_cfg_hide_phone")),
+                ("Loader", "share_link") => Some(("loader", "share_link_doc")),
+                ("Loader", "command_emoji") => Some(("loader", "_cfg_command_emoji")),
+                ("Settings", "alias_emoji") => Some(("settings", "_cfg_alias_emoji")),
+                ("ataraxiaInfo", "help_banner_url") => Some(("ataraxia_info", "_cfg_help_banner")),
+                ("ataraxiaInfo", "quote_media") => Some(("ataraxia_info", "_cfg_quote_media")),
+                ("ataraxiaInfo", "invert_media") => Some(("ataraxia_info", "_cfg_invert_media")),
+                ("Tester", "force_send_all") => Some(("test", "_cfg_force_send_all")),
+                ("Tester", "ignore_common") => Some(("test", "_cfg_ignore_common")),
+                ("Tester", "disable_internet_warn") => Some(("test", "_cfg_disable_internet_warn")),
+                ("Tester", "tglog_level") => Some(("test", "_cfg_tglog_level")),
+                ("Tester", "quote_media") => Some(("test", "_cfg_quote_media")),
+                ("Tester", "invert_media") => Some(("test", "_cfg_invert_media")),
                 ("Tester", "custom_message") => Some(("test", "configping")),
                 ("Tester", "rich_mode") => Some(("test", "rich_mode")),
                 ("Tester", "hint") => Some(("test", "hint")),

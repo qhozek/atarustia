@@ -14,8 +14,71 @@ const CAPACITY: usize = 256 * 1024;
 pub struct LogBuffer {
     ring: Arc<Mutex<VecDeque<u8>>>,
     secrets: Arc<Mutex<Vec<String>>>,
+    phones: Arc<Mutex<Vec<regex::Regex>>>,
     revision: Arc<AtomicU64>,
 }
+/// Filter only automatic Telegram delivery. The local ring and manual logs stay intact.
+pub(crate) fn telegram_lines(
+    text: &str,
+    config: &crate::presentation::PingConfig,
+    owner: i64,
+    account: &str,
+) -> String {
+    let Some(min) = crate::control_ui::level(&config.tglog_level) else {
+        return String::new();
+    };
+    let owner = owner.to_string();
+    text.lines()
+        .filter(|line| {
+            let mut words = line.split_whitespace();
+            let Some(stamp) = words.next() else {
+                return false;
+            };
+            if !stamp.ends_with('Z')
+                || !stamp.contains('T')
+                || !words
+                    .next()
+                    .and_then(crate::control_ui::level)
+                    .is_some_and(|level| level >= min)
+            {
+                return false;
+            }
+            if !config.force_send_all
+                && words.any(|word| {
+                    word.strip_prefix("owner=").is_some_and(|id| id != owner)
+                        || word
+                            .strip_prefix("account=")
+                            .is_some_and(|name| name.trim_matches('"') != account)
+                })
+            {
+                return false;
+            }
+            if config.ignore_common
+                && (line.contains("InputPeerEmpty() does not have any entity type")
+                    || line.contains("https://docs.telethon.dev/en/stable/concepts/entities.html"))
+            {
+                return false;
+            }
+            if !config.disable_internet_warn {
+                return true;
+            }
+            let lower = line.to_ascii_lowercase();
+            ![
+                "connection refused",
+                "connection reset",
+                "network is unreachable",
+                "timed out",
+                "dns error",
+                "connection closed",
+                "broken pipe",
+            ]
+            .iter()
+            .any(|pattern| lower.contains(pattern))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 impl LogBuffer {
     pub fn snapshot(&self) -> Vec<u8> {
         let ring = self.ring.lock().expect("log lock");
@@ -46,6 +109,35 @@ impl LogBuffer {
             }
         }
     }
+    pub(crate) fn add_phone(&self, phone: &str) {
+        let digits = phone
+            .chars()
+            .filter(char::is_ascii_digit)
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>();
+        if !(6..=15).contains(&digits.len()) {
+            return;
+        }
+        let pattern = format!(r"\+?{}", digits.join(r"[ ()\-\.]*"));
+        let mut phones = self.phones.lock().unwrap();
+        if !phones.iter().any(|re| re.as_str() == pattern)
+            && let Ok(re) = regex::Regex::new(&pattern)
+        {
+            phones.push(re);
+        }
+    }
+
+    pub(crate) fn executor_text(&self, mut text: String, hide_phone: bool) -> String {
+        if hide_phone {
+            for re in self.phones.lock().unwrap().iter() {
+                if let std::borrow::Cow::Owned(masked) = re.replace_all(&text, "<phone>") {
+                    text = masked;
+                }
+            }
+        }
+        self.redact(text)
+    }
+
     pub fn redact(&self, text: String) -> String {
         crate::output::censor(text, &self.secrets.lock().unwrap())
     }
@@ -79,6 +171,27 @@ impl<'a> MakeWriter<'a> for LogBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn telegram_settings_and_formatted_phones() {
+        let mut cfg = crate::presentation::PingConfig::default();
+        let log = "2026T00Z INFO hello\n2026T00Z ERROR fail owner=2\n2026T00Z ERROR connection reset\n2026T00Z ERROR InputPeerEmpty() does not have any entity type\n";
+        assert_eq!(
+            telegram_lines(log, &cfg, 1, "one"),
+            "2026T00Z ERROR connection reset"
+        );
+        cfg.disable_internet_warn = true;
+        assert!(telegram_lines(log, &cfg, 1, "one").is_empty());
+        cfg.force_send_all = true;
+        cfg.tglog_level = "INFO".into();
+        assert_eq!(telegram_lines(log, &cfg, 1, "one").lines().count(), 2);
+        cfg.tglog_level = "DISABLE".into();
+        assert!(telegram_lines(log, &cfg, 1, "one").is_empty());
+        let b = LogBuffer::default();
+        b.add_phone("15550123456");
+        b.add_secret("15550123456".into());
+        assert_eq!(b.executor_text("+1 (555) 012-3456".into(), true), "<phone>");
+        assert_eq!(b.executor_text("15550123456".into(), false), "<redacted>");
+    }
     #[test]
     fn bounded_and_clear() {
         let mut b = LogBuffer::default();

@@ -181,7 +181,11 @@ async fn evaluate(
         "Python requires the account owner"
     );
     let (output, _, _) = submit(ctx, "eval", 0, source, Some(message), reply, None).await?;
-    let redact = |value| ctx.logs.redact(crate::output::censor(value, &ctx.secrets));
+    let hide = ctx.db.get("Executor", "__config__")["hide_phone"] != false;
+    let redact = |value| {
+        ctx.logs
+            .executor_text(crate::output::censor(value, &ctx.secrets), hide)
+    };
     Ok(Evaluation {
         source: redact(output.source),
         result: output.result.map(redact),

@@ -30,6 +30,23 @@ pub enum Validator {
     },
     Link,
     TelegramId,
+    EntityLike,
+    RegExp {
+        regex: String,
+        #[serde(default)]
+        flags: u32,
+        #[serde(default)]
+        description: Value,
+    },
+    Emoji {
+        min_len: Option<usize>,
+        max_len: Option<usize>,
+    },
+    FixedInteger {
+        digits: usize,
+        min: Option<i64>,
+        max: Option<i64>,
+    },
     Hidden {
         inner: Box<Validator>,
     },
@@ -38,6 +55,13 @@ pub enum Validator {
     },
     None,
 }
+fn scalar(value: &Value) -> String {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| value.to_string())
+}
+
 impl Validator {
     pub fn validate(&self, value: Value) -> Result<Value> {
         self.validate_inner(value, 0)
@@ -161,12 +185,88 @@ impl Validator {
                 value
             }
             Self::TelegramId => {
-                let n = value
-                    .as_i64()
-                    .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
-                    .ok_or_else(|| anyhow::anyhow!("expected Telegram ID"))?;
-                ensure!(n != 0, "Telegram ID cannot be zero");
-                Value::from(n)
+                let raw = scalar(&value);
+                let text = raw.trim();
+                let id = text
+                    .strip_prefix("-100")
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(text);
+                Value::from(
+                    id.parse::<u64>()
+                        .map_err(|_| anyhow::anyhow!("expected Telegram ID"))?,
+                )
+            }
+            Self::FixedInteger { digits, min, max } => {
+                let n = Self::Integer {
+                    min: *min,
+                    max: *max,
+                }
+                .validate(value)?;
+                ensure!(n.to_string().len() == *digits, "invalid number of digits");
+                n
+            }
+            Self::EntityLike => {
+                static ENTITY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"^(?:@|(?:https?://)?t\.me/)?(?:[a-zA-Z0-9_]{5,32}|[a-zA-Z0-9_]{1,32}\?[a-zA-Z0-9_]{1,32})$").unwrap()
+                });
+                let raw = scalar(&value);
+                let id = raw
+                    .strip_prefix("-100")
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&raw);
+                if let Ok(n) = id.parse::<i64>() {
+                    Value::from(n)
+                } else {
+                    ensure!(
+                        ENTITY.is_match(&raw),
+                        "expected Telegram ID, username or link"
+                    );
+                    Value::from(format!(
+                        "@{}",
+                        raw.rsplit('/').next().unwrap().trim_start_matches('@')
+                    ))
+                }
+            }
+            Self::RegExp { regex, flags, .. } => {
+                let text = scalar(&value);
+                ensure!(
+                    flags & !(2 | 8 | 16 | 32 | 64 | 256) == 0,
+                    "unsupported regex flags"
+                );
+                let pattern = regex::RegexBuilder::new(regex)
+                    .case_insensitive(flags & 2 != 0)
+                    .multi_line(flags & 8 != 0)
+                    .dot_matches_new_line(flags & 16 != 0)
+                    .ignore_whitespace(flags & 64 != 0)
+                    .unicode(flags & 256 == 0)
+                    .build()?;
+                ensure!(
+                    pattern.find(&text).is_some_and(|m| m.start() == 0),
+                    "pattern mismatch"
+                );
+                Value::from(text)
+            }
+            Self::Emoji { min_len, max_len } => {
+                static EMOJI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"(?:\p{Regional_Indicator}{2}|[0-9#*]\u{FE0F}?\u{20E3}|\p{Extended_Pictographic}\u{FE0F}?\p{Emoji_Modifier}?(?:\u{200D}\p{Extended_Pictographic}\u{FE0F}?\p{Emoji_Modifier}?)*(?:[\u{E0020}-\u{E007E}]+\u{E007F})?)").unwrap()
+                });
+                let text = value
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("expected emoji"))?;
+                let mut end = 0;
+                let mut count = 0;
+                for emoji in EMOJI.find_iter(text) {
+                    ensure!(emoji.start() == end, "expected emoji");
+                    end = emoji.end();
+                    count += 1;
+                }
+                ensure!(
+                    end == text.len()
+                        && min_len.is_none_or(|m| count >= m)
+                        && max_len.is_none_or(|m| count <= m),
+                    "invalid emoji or count"
+                );
+                value
             }
             Self::Hidden { inner } => inner.validate_inner(value, depth + 1)?,
             Self::Union { items } => {
@@ -197,6 +297,33 @@ impl Validator {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn python_validator_formats() {
+        let v = Validator::Emoji {
+            min_len: Some(1),
+            max_len: Some(1),
+        };
+        for emoji in ["⛈️", "👩🏽‍💻", "🇬🇧", "1️⃣"] {
+            assert!(v.validate(json!(emoji)).is_ok(), "{emoji}");
+        }
+        assert!(v.validate(json!("hello")).is_err());
+        assert!(v.validate(json!("🙃🙃")).is_err());
+        assert_eq!(
+            Validator::EntityLike
+                .validate(json!("https://t.me/hello"))
+                .unwrap(),
+            "@hello"
+        );
+        assert_eq!(
+            Validator::TelegramId.validate(json!("-10012345")).unwrap(),
+            12345
+        );
+        assert!(Validator::TelegramId.validate(json!(-1)).is_err());
+        let pattern: Validator =
+            serde_json::from_value(json!({"type":"reg_exp","regex":"ab", "flags":2})).unwrap();
+        assert!(pattern.validate(json!("ABcd")).is_ok());
+        assert!(pattern.validate(json!("zab")).is_err());
+    }
     #[test]
     fn bounds_and_false_values() {
         assert_eq!(

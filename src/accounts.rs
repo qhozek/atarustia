@@ -514,6 +514,7 @@ async fn input(ctx: &Context, ticket: &str, entry: &mut Entry, value: &str) -> R
                     && ctx.accounts.get(ticket).is_some(),
                 "login expired"
             );
+            ctx.logs.add_phone(&attempt.phone);
             ctx.logs.add_secret(attempt.phone.to_string());
             {
                 // Replacement/expiry and publication are mutually exclusive. A

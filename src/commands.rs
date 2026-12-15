@@ -438,9 +438,10 @@ impl Context {
                 && matches!(name.as_str(), "ec" | "ecpp" | "enode" | "terminal")
                 && let Ok(Some(body)) = result
             {
+                let hide = self.db.get("Executor", "__config__")["hide_phone"] != false;
                 let redact = |value| {
                     self.logs
-                        .redact(crate::output::censor(value, &self.secrets))
+                        .executor_text(crate::output::censor(value, &self.secrets), hide)
                 };
                 return crate::executor_output::deliver(
                     self,
@@ -1096,7 +1097,35 @@ impl Context {
                     self.jobs.insert(chat, m.id(), token.clone()),
                     "command is already running"
                 );
-                let result = tokio::select! {_=token.cancelled()=>Err(anyhow::anyhow!("execution cancelled")),result=self.run_native(name,args)=>result};
+                let run = async {
+                    let work = self.run_native(name, args);
+                    if name != "terminal" || !m.outgoing() {
+                        return work.await;
+                    }
+                    tokio::pin!(work);
+                    let cfg = self.db.get("Executor", "__config__");
+                    let delay = cfg["FLOOD_WAIT_PROTECT"].as_u64().unwrap_or(2);
+                    tokio::select! {
+                        result = &mut work => return result,
+                        _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
+                    }
+                    // Finish the progress edit before delivering the final result.
+                    let source = self.logs.executor_text(
+                        crate::output::censor(args.to_owned(), &self.secrets),
+                        cfg["hide_phone"] != false,
+                    );
+                    let text =
+                        self.original("executor", "running", &[crate::output::escape(&source)]);
+                    let (result, _) = tokio::join!(
+                        work,
+                        tokio::time::timeout(Duration::from_secs(5), self.answer_html(m, &text))
+                    );
+                    result
+                };
+                let result = tokio::select! {
+                    _ = token.cancelled()=>Err(anyhow::anyhow!("execution cancelled")),
+                    result = run => result,
+                };
                 self.jobs.remove(chat, m.id());
                 result?
             }

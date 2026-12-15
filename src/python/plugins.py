@@ -157,7 +157,8 @@ def mark(kind):
 
 
 class ConfigValue:
-    def __init__(self, option, default=None, doc="", *, validator=None, on_change=None, **kwargs):
+    def __init__(self, option, default=None, doc="", *, validator=None, on_change=None, folder=None, **kwargs):
+        self.folder = folder
         self.option = option
         self.default = default
         self.doc = doc
@@ -165,6 +166,41 @@ class ConfigValue:
         self.on_change = on_change
         if kwargs:
             raise NotImplementedError(f"unsupported config options: {list(kwargs)}")
+
+
+class ValidationError(ValueError):
+    pass
+
+
+class Validator(dict):
+    """JSON schema shared with Rust and callable API used by Python modules."""
+    @property
+    def internal_id(self):
+        return {"telegram_id": "TelegramID", "entity_like": "RegExp", "none": "NoneType",
+                "fixed_integer": "Integer"}.get(self["type"], self["type"].title().replace("_", ""))
+
+    @property
+    def doc(self):
+        return json.loads(_current.get().client._bridge.validator_docs(json.dumps(self)))
+
+    def validate(self, value):
+        return self._validate(value, _current.get().client._bridge)
+
+    def _validate(self, value, bridge):
+        try:
+            checked = json.loads(bridge.validate_config(json.dumps(self), json.dumps(value)))
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        return RandomLinkList(checked) if self.get("random_link") else checked
+
+
+class RandomLinkList(list):
+    def __str__(self):
+        import random
+        return random.choice(self) if self else ""
+
+    def __bytes__(self):
+        return str(self).encode()
 
 
 class ModuleConfig(dict):
@@ -180,7 +216,7 @@ class ModuleConfig(dict):
     def _checked(self, key, value):
         validator = self._config[key].validator
         if validator and value is not None and hasattr(self, "_bridge"):
-            return json.loads(self._bridge.validate_config(json.dumps(validator), json.dumps(value)))
+            return validator._validate(value, self._bridge)
         return value
 
     def __setitem__(self, key, value):
@@ -208,6 +244,7 @@ class ModuleConfig(dict):
     def metadata(self):
         return dict(config={k: self.getdef(k) for k in self},
                     config_docs={k: self.getdoc(k) for k in self},
+                    config_folders={k: v.folder for k, v in self._config.items() if v.folder},
                     validators={k: v.validator for k, v in self._config.items() if v.validator})
 
     def getdef(self, key):
@@ -490,21 +527,32 @@ def permission(bits):
 
 
 def configure():
-    validators = package("ataraxia.validators",
-        Boolean=lambda: dict(type="boolean"),
-        Integer=lambda minimum=None, maximum=None: dict(type="integer", min=minimum, max=maximum),
-        Float=lambda minimum=None, maximum=None: dict(type="float", min=minimum, max=maximum),
-        String=lambda length=None, min_len=None, max_len=None: dict(
+    validators = package("ataraxia.validators", Validator=Validator, ValidationError=ValidationError,
+        Boolean=lambda: Validator(type="boolean"),
+        Integer=lambda minimum=None, maximum=None, digits=None: (
+            Validator(type="integer", min=minimum, max=maximum) if digits is None else
+            Validator(type="fixed_integer", min=minimum, max=maximum, digits=digits)),
+        EntityLike=lambda: Validator(type="entity_like"),
+        Emoji=lambda length=None, min_len=None, max_len=None: Validator(
+            type="emoji", min_len=length if length is not None else min_len,
+            max_len=length if length is not None else max_len),
+        RegExp=lambda regex, flags=None, description=None: Validator(
+            type="reg_exp", regex=regex, flags=int(flags or 0), description=description),
+        RandomLink=lambda: Validator(type="series", item=Validator(type="link"), min_len=1, random_link=True),
+        Float=lambda minimum=None, maximum=None: Validator(type="float", min=minimum, max=maximum),
+        String=lambda length=None, min_len=None, max_len=None: Validator(
             type="string", min_len=length if length is not None else min_len,
             max_len=length if length is not None else max_len),
-        Choice=lambda possible_values: dict(type="choice", values=possible_values),
-        MultiChoice=lambda possible_values: dict(type="multi_choice", values=possible_values),
-        Series=lambda validator=None, min_len=None, max_len=None: dict(
-            type="series", item=validator or dict(type="string"), min_len=min_len, max_len=max_len),
-        Union=lambda *validators: dict(type="union", items=validators),
-        NoneType=lambda: dict(type="none"),
-        Link=lambda: dict(type="link"), TelegramID=lambda: dict(type="telegram_id"),
-        Hidden=lambda validator=None: dict(type="hidden", inner=validator or dict(type="string")))
+        Choice=lambda possible_values: Validator(type="choice", values=possible_values),
+        MultiChoice=lambda possible_values: Validator(type="multi_choice", values=possible_values),
+        Series=lambda validator=None, min_len=None, max_len=None, fixed_len=None: Validator(
+            type="series", item=validator or Validator(type="string"),
+            min_len=fixed_len if fixed_len is not None else min_len,
+            max_len=fixed_len if fixed_len is not None else max_len),
+        Union=lambda *validators: Validator(type="union", items=validators),
+        NoneType=lambda: Validator(type="none"),
+        Link=lambda: Validator(type="link"), TelegramID=lambda: Validator(type="telegram_id"),
+        Hidden=lambda validator=None: Validator(type="hidden", inner=validator or Validator(type="string")))
     loader = package("ataraxia.loader", Module=Module, ConfigValue=ConfigValue,
                      ModuleConfig=ModuleConfig, validators=validators, tds=identity,
                      owner=permission(1), sudo=identity, support=identity,

@@ -63,13 +63,27 @@ impl Default for Config {
         }
     }
 }
+pub(crate) fn validate_banner(url: &str) -> Result<()> {
+    if !url.is_empty() {
+        let parsed = reqwest::Url::parse(url)?;
+        ensure!(
+            url.len() <= 8192
+                && parsed.scheme() == "https"
+                && parsed.host_str().is_some()
+                && parsed.username().is_empty()
+                && parsed.password().is_none(),
+            "banner must be an HTTPS URL without credentials, or an empty string"
+        );
+    }
+    Ok(())
+}
 impl Config {
     pub fn load(db: &Database) -> Result<Self> {
         let saved = db.get(MODULE, "__config__");
         let mut value: Self = if saved.is_null() {
             Self::default()
         } else {
-            serde_json::from_value(saved)?
+            serde_json::from_value(crate::screens::select_banners(saved, true)?)?
         };
         // Older installs persisted the defaults along with unrelated settings.
         let old_raw = BANNER.replace("/media/", "/raw/");
@@ -83,17 +97,7 @@ impl Config {
     }
     pub fn validate(&self) -> Result<()> {
         for url in [&self.banner_url, &self.help_banner_url] {
-            if !url.is_empty() {
-                let parsed = reqwest::Url::parse(url)?;
-                ensure!(
-                    url.len() <= 8192
-                        && parsed.scheme() == "https"
-                        && parsed.host_str().is_some()
-                        && parsed.username().is_empty()
-                        && parsed.password().is_none(),
-                    "banner must be an HTTPS URL without credentials, or an empty string"
-                );
-            }
+            validate_banner(url)?;
         }
         if let Some(template) = &self.custom_message {
             ensure!(template.len() <= 16 * 1024, "custom message exceeds 16 KiB");

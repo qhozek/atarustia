@@ -31,7 +31,7 @@ hex = "0.4"
 html5ever = "=0.40.1"
 rand = "0.8"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-bool", "unicode-case"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 rhai = { version = "1.23", features = ["sync", "serde"] }
 rpassword = "7"

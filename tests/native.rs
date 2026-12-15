@@ -133,6 +133,84 @@ async fn info_and_help_upgrade_only_the_original_banner_urls() {
     f.connection.close().await.unwrap();
 }
 #[tokio::test]
+async fn original_config_inventory_and_changes() {
+    use atarustia::{config_ui, screens};
+    let f = Fixture::new();
+    let ctx = &f.ctx;
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../contracts/upstream-manifest.json")).unwrap();
+    let modules = config_ui::modules(ctx).unwrap();
+    let mut keys = std::collections::BTreeSet::new();
+    for m in modules.iter().filter(|m| m.kind == "core") {
+        for key in m.defaults.as_object().unwrap().keys() {
+            let path = format!("{}.{}", m.name, key);
+            assert!(m.docs.get(key).is_some_and(|s| !s.is_empty()), "{path}");
+            assert_eq!(
+                m.validators.contains_key(key),
+                !manifest["configs"][&path]["validator"].is_null(),
+                "{path}"
+            );
+            screens::config(ctx, &format!("{} {key}", m.name))
+                .unwrap()
+                .validate()
+                .unwrap();
+            keys.insert(path);
+        }
+    }
+    assert_eq!(
+        keys,
+        manifest["configs"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    );
+    assert!(screens::set_config(ctx, "Executor", "FLOOD_WAIT_PROTECT", json!(-1)).is_err());
+    config_ui::fast_config(
+        ctx,
+        "Executor FLOOD_WAIT_PROTECT 0 && hide_phone False",
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        ctx.db.get("Executor", "__config__"),
+        json!({"FLOOD_WAIT_PROTECT":0, "hide_phone":false})
+    );
+    assert!(screens::set_config(ctx, "Tester", "tglog_level", json!("TYPO")).is_err());
+    screens::set_config(ctx, "Tester", "tglog_level", json!("DISABLE")).unwrap();
+    screens::set_config(ctx, "Loader", "share_link", json!(true)).unwrap();
+    let urls = json!(["https://example.com/a.png", "https://example.com/b.png"]);
+    for module in ["Tester", atarustia::info::MODULE] {
+        screens::set_config(ctx, module, "banner_url", urls.clone()).unwrap();
+        screens::set_config(ctx, module, "rich_mode", json!(true)).unwrap();
+        assert_eq!(
+            screens::config_data(ctx, module).unwrap().0["banner_url"],
+            urls
+        );
+        assert!(
+            screens::set_config(
+                ctx,
+                module,
+                "banner_url",
+                json!(["https://example.org/a", "file:///bad"])
+            )
+            .is_err()
+        );
+        screens::apply_config(ctx, module, "banner_url", None, true).unwrap();
+    }
+    let db = Database::open(f.dir.path(), 1).unwrap();
+    assert_eq!(db.get("Loader", "__config__")["share_link"], true);
+    assert_eq!(
+        atarustia::presentation::PingConfig::load(&db)
+            .unwrap()
+            .tglog_level,
+        "DISABLE"
+    );
+    f.connection.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn core_info_settings_share_ui_validation_and_persistence() {
     let f = Fixture::new();
     let module = atarustia::info::MODULE;
@@ -1259,7 +1337,7 @@ async fn builtin_menus_keep_navigation_after_rich_rejection() {
                 .await
                 .unwrap();
             let config = config_ui::build(&f.ctx, &Default::default(), None).unwrap();
-            for (screen, count) in [(home, 13), (config, 4)] {
+            for (screen, count) in [(home, 13), (config, 6)] {
                 let mut forms = Forms::default();
                 let (id, _) = forms.create(screen, 1, vec![]).unwrap();
                 let Result::Result(result) = forms.inline_result(&id).unwrap() else {

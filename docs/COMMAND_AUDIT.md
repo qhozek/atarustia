@@ -113,7 +113,7 @@
 
 | Команда | Аргументы оригинала | Rust | Статус | Наблюдение и проверка |
 |---|---|---|---|---|
-| [`.config`](https://git.break.wtf/xenside/ataraxia/src/commit/49cfc85d92269a391c5cb988d8ad6bd908201ab2/ataraxia/modules/ataraxia_config.py#L891) | `[module] [parameter]` | [config_ui](../src/config_ui.rs) | Отличие | Меню и ввод работают для части параметров. Не хватает настроек Executor и Loader, библиотек Python. |
+| [`.config`](https://git.break.wtf/xenside/ataraxia/src/commit/49cfc85d92269a391c5cb988d8ad6bd908201ab2/ataraxia/modules/ataraxia_config.py#L891) | `[module] [parameter]` | [config_ui](../src/config_ui.rs) | Отличие | Все 24 встроенных параметра и библиотеки Python есть в меню. Остались отличия в обновлении вывода терминала, фильтрации логов и валидации. |
 | [`.fconfig`](https://git.break.wtf/xenside/ataraxia/src/commit/49cfc85d92269a391c5cb988d8ad6bd908201ab2/ataraxia/modules/ataraxia_config.py#L909) | `<module> <parameter> <value> [&& <parameter> <value> ...], value may come from reply` | [config_ui](../src/config_ui.rs) | Отличие | Последовательная запись и ввод из ответа. Ограниченный разбор значений и набор валидаторов. |
 
 ## ataraxiaInfo

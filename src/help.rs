@@ -191,7 +191,12 @@ pub fn catalog(ctx: &Context) -> Catalog {
             core: true,
             configurable: matches!(
                 group,
-                crate::info::MODULE | crate::update_ui::MODULE | "Settings" | "Tester"
+                crate::info::MODULE
+                    | crate::update_ui::MODULE
+                    | "Settings"
+                    | "Tester"
+                    | "Executor"
+                    | "Loader"
             ),
             hidden: crate::preferences::hidden(&ctx.db, group),
             commands: vec![],

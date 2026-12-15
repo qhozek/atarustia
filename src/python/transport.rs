@@ -259,6 +259,21 @@ impl Bridge {
         Ok((!value.is_null()).then(|| value.to_string()))
     }
 
+    fn validator_docs(&self, spec: &str) -> PyResult<String> {
+        let validator: crate::validators::Validator =
+            serde_json::from_str(spec).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let doc = |english| {
+            crate::config_ui::validator_doc(
+                crate::config_ui::Ui {
+                    english,
+                    premium: false,
+                },
+                &validator,
+            )
+        };
+        Ok(serde_json::json!({"en": doc(true), "ru": doc(false)}).to_string())
+    }
+
     fn validate_config(&self, spec: &str, value: &str) -> PyResult<String> {
         let validator: crate::validators::Validator =
             serde_json::from_str(spec).map_err(|e| PyValueError::new_err(e.to_string()))?;
