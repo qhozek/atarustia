@@ -256,8 +256,6 @@ async fn run(
             root.display()
         )
     })?;
-    #[cfg(windows)]
-    let _job = crate::commands::WindowsJob::attach(&child)?;
     let _group = crate::commands::ProcessGroup(child.id());
     let out_tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let err_tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
@@ -350,7 +348,6 @@ pub async fn sync(root: &Path) -> Result<()> {
         );
     }
     // Keep alternating final binaries, but let Cargo reuse the release dependencies.
-    // Do not share intermediate hard links with a running Windows executable.
     #[cfg(unix)]
     if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
         let cache = shared_cache(&target_root(root));
@@ -440,7 +437,7 @@ fn cargo_path() -> Result<std::path::PathBuf> {
         candidates,
     )
 }
-/// Alternate build directories: Windows cannot overwrite the running executable.
+/// Keep the running binary available while building its replacement.
 pub fn build_directory(root: &Path) -> std::path::PathBuf {
     let current = std::env::current_exe().unwrap_or_default();
     alternate_directory(&target_root(root), &current)
@@ -500,13 +497,7 @@ fn alternate_directory(target: &Path, current: &Path) -> std::path::PathBuf {
     }
 }
 pub fn built_executable(root: &Path) -> std::path::PathBuf {
-    build_directory(root)
-        .join("release")
-        .join(if cfg!(windows) {
-            "atarustia.exe"
-        } else {
-            "atarustia"
-        })
+    build_directory(root).join("release").join("atarustia")
 }
 #[cfg(test)]
 mod tests {
@@ -525,9 +516,6 @@ mod tests {
     #[tokio::test]
     async fn build_deadline_keeps_diagnostics_instead_of_only_elapsed_error() {
         let dir = tempfile::tempdir().unwrap();
-        #[cfg(windows)]
-        let script = "echo Compiling fixture 1>&2 & ping -n 10 127.0.0.1 >nul";
-        #[cfg(not(windows))]
         let script = "echo Compiling fixture >&2; sleep 10";
         let error = run(&mut shell(script), dir.path(), Duration::from_millis(500))
             .await
@@ -613,36 +601,27 @@ mod tests {
     }
 
     #[test]
-    fn update_build_never_overwrites_the_running_windows_executable() {
+    fn update_build_never_overwrites_the_running_executable() {
         let target = Path::new("target");
         let first = target.join("atarustia-update-a");
         let second = target.join("atarustia-update-b");
         assert_eq!(
-            alternate_directory(target, &target.join("release/atarustia.exe")),
+            alternate_directory(target, &target.join("release/atarustia")),
             first
         );
         assert_eq!(
-            alternate_directory(target, &first.join("release/atarustia.exe")),
+            alternate_directory(target, &first.join("release/atarustia")),
             second
         );
         assert_eq!(
-            alternate_directory(target, &second.join("release/atarustia.exe")),
+            alternate_directory(target, &second.join("release/atarustia")),
             first
         );
     }
     fn shell(script: &str) -> tokio::process::Command {
-        #[cfg(windows)]
-        {
-            let mut c = tokio::process::Command::new("cmd");
-            c.args(["/C", script]);
-            c
-        }
-        #[cfg(not(windows))]
-        {
-            let mut c = tokio::process::Command::new("sh");
-            c.args(["-c", script]);
-            c
-        }
+        let mut c = tokio::process::Command::new("sh");
+        c.args(["-c", script]);
+        c
     }
     #[tokio::test]
     async fn updater_process_separates_output_and_terminates_on_deadline() {
@@ -658,9 +637,6 @@ mod tests {
         assert!(out.contains("output"));
         assert!(err.contains("diagnostic"));
         assert!(!out.contains("diagnostic"));
-        #[cfg(windows)]
-        let script = "ping -n 10 127.0.0.1 >nul";
-        #[cfg(not(windows))]
         let script = "sleep 10";
         assert!(
             run(&mut shell(script), dir.path(), Duration::from_millis(100))

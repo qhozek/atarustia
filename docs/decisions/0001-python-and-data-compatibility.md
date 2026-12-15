@@ -135,7 +135,7 @@ guard: отсутствие потери/повтора событий и нес
 
 ## 7. Исполнимый порядок следующей работы
 
-1. **Bridge spike:** PyO3+CPython на Windows/Linux, isolated env/native wheel, awaitable roundtrip,
+1. **Bridge spike:** PyO3+CPython на Linux, isolated env/native wheel, awaitable roundtrip,
    GIL/cancellation/shutdown и benchmark. Не заменять `.e` до passing fixtures.
 2. **Python `.e`:** scope/await/print/error/redaction и исходный UI; отдельные regression tests.
 3. **Python module runtime:** loader/lifecycle/config/translation, затем typed client/TL/forms API.

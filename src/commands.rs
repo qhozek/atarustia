@@ -1360,13 +1360,6 @@ impl Context {
         let dir = tempfile::tempdir()?;
         match name {
             "terminal" => {
-                #[cfg(windows)]
-                let mut cmd = {
-                    let mut c = tokio::process::Command::new("cmd");
-                    c.args(["/C", source]);
-                    c
-                };
-                #[cfg(not(windows))]
                 let mut cmd = {
                     let mut c = tokio::process::Command::new("/bin/sh");
                     c.args(["-c", source]);
@@ -1390,7 +1383,7 @@ impl Context {
                     ("g++", "code.cpp")
                 };
                 tokio::fs::write(dir.path().join(file), source).await?;
-                let binary = if cfg!(windows) { "code.exe" } else { "code" };
+                let binary = "code";
                 let report = capture(
                     tokio::process::Command::new(compiler).args([file, "-o", binary]),
                     dir.path(),
@@ -1426,8 +1419,6 @@ pub async fn capture(
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn()?;
-    #[cfg(windows)]
-    let _windows_job = WindowsJob::attach(&child)?;
     let _group = ProcessGroup(child.id());
     let stdout = child.stdout.take().context("stdout missing")?;
     let stderr = child.stderr.take().context("stderr missing")?;
@@ -1475,69 +1466,13 @@ impl Drop for ProcessGroup {
     }
 }
 
-#[cfg(windows)]
-pub(crate) struct WindowsJob(windows_sys::Win32::Foundation::HANDLE);
-#[cfg(windows)]
-impl WindowsJob {
-    pub(crate) fn attach(child: &tokio::process::Child) -> Result<Self> {
-        use windows_sys::Win32::{Foundation::CloseHandle, System::JobObjects::*};
-        // The job owns no Rust references; the process handle remains owned by tokio::Child.
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            ensure!(
-                !job.is_null(),
-                "cannot create process job: {}",
-                std::io::Error::last_os_error()
-            );
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let configured = SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                std::mem::size_of_val(&limits) as u32,
-            );
-            let Some(process) = child.raw_handle() else {
-                CloseHandle(job);
-                bail!("child process handle missing");
-            };
-            if configured == 0 || AssignProcessToJobObject(job, process) == 0 {
-                let error = std::io::Error::last_os_error();
-                CloseHandle(job);
-                return Err(error.into());
-            }
-            Ok(Self(job))
-        }
-    }
-}
-#[cfg(windows)]
-impl Drop for WindowsJob {
-    fn drop(&mut self) {
-        unsafe {
-            windows_sys::Win32::Foundation::CloseHandle(self.0);
-        }
-    }
-}
-// A Windows HANDLE is an opaque kernel reference; this guard only closes it once on drop.
-#[cfg(windows)]
-unsafe impl Send for WindowsJob {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     fn shell(script: &str) -> tokio::process::Command {
-        #[cfg(windows)]
-        {
-            let mut c = tokio::process::Command::new("cmd");
-            c.args(["/C", script]);
-            c
-        }
-        #[cfg(not(windows))]
-        {
-            let mut c = tokio::process::Command::new("/bin/sh");
-            c.args(["-c", script]);
-            c
-        }
+        let mut c = tokio::process::Command::new("/bin/sh");
+        c.args(["-c", script]);
+        c
     }
     #[tokio::test]
     async fn native_output_is_captured() {
@@ -1571,9 +1506,6 @@ mod tests {
     #[tokio::test]
     async fn execution_timeout() {
         let dir = tempfile::tempdir().unwrap();
-        #[cfg(windows)]
-        let mut c = shell("ping -n 6 127.0.0.1 > nul");
-        #[cfg(not(windows))]
         let mut c = shell("sleep 5");
         assert!(
             capture(&mut c, dir.path(), Duration::from_millis(50))

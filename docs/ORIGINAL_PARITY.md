@@ -63,7 +63,8 @@ Manifest фиксирует требования, включая ещё не п�
 Выбраны Rust-ядро/встроенные команды и CPython compatibility bridge для Python `.e`/внешних
 модулей. Для сессий и backup требуется двусторонний versioned import/export без silent loss,
 не совместная работа с одной live session. [ADR-0001](decisions/0001-python-and-data-compatibility.md).
-[Прототип CPython](../spikes/python/README.md) прошёл локальные проверки на Windows и Linux (WSL).
+Целевая платформа — Linux, как в [инструкции Ataraxia](https://git.break.wtf/xenside/ataraxia/src/commit/49cfc85d92269a391c5cb988d8ad6bd908201ab2/README.md).
+[Прототип CPython](../spikes/python/README.md) прошёл локальные проверки в Linux (WSL).
 В отдельной сборке проверены PyO3, venv, нативный пакет, асинхронный вызов Rust из Python,
 отмена и часть поведения meval. В основном боте подключены Python-выражения и инструкции,
 await, print, текст из ответа, чтение базы и каталог. [Telegram API для .e](PYTHON.md)

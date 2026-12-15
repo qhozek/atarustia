@@ -4,7 +4,7 @@
 
 ## Установка
 
-Для сборки нужны Git, Rust 1.89 или новее и компилятор C.
+Для сборки нужны Linux, Git, Rust 1.89 или новее и компилятор C. В WSL выполняй все команды внутри Linux.
 
 <details>
 <summary>Как установить всё необходимое на Debian или Ubuntu</summary>
@@ -19,12 +19,6 @@ sh rustup.sh
 
 </details>
 
-На Windows установи [Git](https://git-scm.com/download/win) и [Rust](https://rustup.rs).
-Если установщик Rust предложит поставить инструменты сборки Visual Studio, согласись.
-Затем открой новое окно PowerShell.
-
-Команды для Linux и Windows одинаковые.
-
 ```sh
 git clone https://github.com/qhozek/atarustia.git
 cd atarustia
@@ -34,8 +28,7 @@ cargo run --release --locked
 В первый раз Cargo скачает зависимости и соберёт оптимизированный бинарный файл. На сервере с небольшим объёмом ОЗУ можно ограничить параллелизм сборки через `cargo run --release --locked -j 1`. В дальнейшем достаточно
 запустить `cargo run --release --locked` из папки `atarustia`.
 
-Если удобнее установить скриптом, в репозитории есть [install.sh](../install.sh)
-и [install.ps1](../install.ps1). Оба скрипта сами клонируют проект и запускают его.
+Скрипт [install.sh](../install.sh) сам клонирует проект и запускает его.
 Если папка уже существует, скрипт остановится.
 
 ## Первый вход

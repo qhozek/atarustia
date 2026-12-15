@@ -2,10 +2,7 @@ name: Rust
 on: [push, pull_request]
 jobs:
   test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -20,14 +17,8 @@ jobs:
   python-bridge:
     strategy:
       matrix:
-        include:
-          - os: ubuntu-latest
-            python: "3.12"
-            interpreter: .venv/bin/python
-          - os: windows-latest
-            python: "3.14"
-            interpreter: .venv/Scripts/python.exe
-    runs-on: ${{ matrix.os }}
+        python: ["3.12", "3.14"]
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: spikes/python
@@ -39,14 +30,14 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: cargo fmt --all -- --check
       - run: python -m venv .venv
-      - run: ./${{ matrix.interpreter }} -m pip install --only-binary=:all: -r requirements.txt
-      - run: ./${{ matrix.interpreter }} check.py
+      - run: ./.venv/bin/python -m pip install --only-binary=:all: -r requirements.txt
+      - run: ./.venv/bin/python check.py
       - run: cargo fetch --locked --manifest-path ../../Cargo.toml
-      - run: ./${{ matrix.interpreter }} -m pip install -r ../../scripts/python-tl-requirements.txt
-      - run: ./${{ matrix.interpreter }} ../../scripts/prepare_python_tl.py
-      - run: ./${{ matrix.interpreter }} ../../scripts/test_python_telegram.py
+      - run: ./.venv/bin/python -m pip install -r ../../scripts/python-tl-requirements.txt
+      - run: ./.venv/bin/python ../../scripts/prepare_python_tl.py
+      - run: ./.venv/bin/python ../../scripts/test_python_telegram.py
       - run: cargo test --locked --features python --lib python_
         working-directory: .
         env:
-          PYO3_PYTHON: ${{ github.workspace }}/spikes/python/${{ matrix.interpreter }}
-          ATARUSTIA_PYTHON: ${{ github.workspace }}/spikes/python/${{ matrix.interpreter }}
+          PYO3_PYTHON: ${{ github.workspace }}/spikes/python/.venv/bin/python
+          ATARUSTIA_PYTHON: ${{ github.workspace }}/spikes/python/.venv/bin/python

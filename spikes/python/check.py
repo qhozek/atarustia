@@ -13,8 +13,6 @@ def main():
         raise SystemExit("run check.py with the isolated venv interpreter")
     root = Path(__file__).resolve().parent
     env = dict(os.environ, PYO3_PYTHON=sys.executable)
-    if os.name == "nt":
-        env["PATH"] = sys.base_prefix + os.pathsep + env["PATH"]
     build = subprocess.run(
         ["cargo", "build", "--release", "--locked", "--message-format=json-render-diagnostics"],
         cwd=root, env=env, check=True, stdout=subprocess.PIPE, timeout=600,

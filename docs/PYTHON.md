@@ -27,20 +27,6 @@ cargo fetch --locked
 cargo run --release --locked --features python
 ```
 
-Windows PowerShell
-
-```powershell
-py -3.14 -m venv "$HOME\.venvs\atarustia"
-$env:ATARUSTIA_PYTHON = "$HOME\.venvs\atarustia\Scripts\python.exe"
-$env:PYO3_PYTHON = $env:ATARUSTIA_PYTHON
-$base = & $env:PYO3_PYTHON -c "import sys; print(sys.base_prefix)"
-$env:Path = "$base;$env:Path"
-cargo fetch --locked
-& $env:PYO3_PYTHON -m pip install -r scripts/python-tl-requirements.txt
-& $env:PYO3_PYTHON scripts/prepare_python_tl.py
-cargo run --release --locked --features python
-```
-
 Скрипт берёт схему Telegram слоя 230 из исходников grammers в кэше Cargo, сверяет SHA-256
 и готовит каталог `atarustia-tl` внутри venv. При старте бот использует эту копию.
 Если установлен только meval и каталога нет, остаётся базовый режим с полями сообщений,

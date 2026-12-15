@@ -35,16 +35,8 @@ pub unsafe fn initialize(
         let cfg = config.as_mut_ptr();
         ffi::PyConfig_InitIsolatedConfig(cfg);
         (*cfg).write_bytecode = 0;
-        #[cfg(windows)]
         let status = {
-            use std::os::windows::ffi::OsStrExt;
-            let name: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
-            ffi::PyConfig_SetString(cfg, &raw mut (*cfg).program_name, name.as_ptr())
-        };
-        #[cfg(unix)]
-        let status = {
-            use std::os::unix::ffi::OsStrExt;
-            let name = std::ffi::CString::new(executable.as_os_str().as_bytes()).unwrap();
+            let name = std::ffi::CString::new(executable.as_os_str().as_encoded_bytes()).unwrap();
             ffi::PyConfig_SetBytesString(cfg, &raw mut (*cfg).program_name, name.as_ptr())
         };
         let status = if ffi::PyStatus_Exception(status) == 0 {

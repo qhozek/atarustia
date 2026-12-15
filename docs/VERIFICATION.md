@@ -1,6 +1,6 @@
 # Проверки
 
-Локальная среда: Windows x86_64, Rust 1.99.1 GNU. Проверки выполняются без Telegram credentials.
+Локальные проверки выполняются в Linux (WSL) без учётных данных Telegram.
 
 P0.1 v2: `work_queue` tests проверяют burst >32 без потерь при доступном consumer,
 bounded concurrency/backpressure, отмену полного backlog, periodic coalescing/panic и reserved
@@ -52,7 +52,7 @@ media/file IDs, Bot requests/responses/objects, migration, `.info` layout/config
 updater UI/local Git/Cargo failure/restart references, help catalogue/cards/security/pagination и MTProxy. Python fixtures содержат только
 синтетические данные. Тесты TCP/TLS прокси работают на loopback, без внешнего Telegram.
 
-CI повторяет проверки на Linux и Windows. Живые login/BotFather/business/media/DC сценарии в этот набор не входят.
+CI повторяет проверки на Linux. Живые login/BotFather/business/media/DC сценарии в этот набор не входят.
 Host API тестируется без Telegram: последовательный HTTP → Telegram через mock transport,
 проверки capability grants/preview/cancellation/budget, реальные response bodies и loopback HTTP
 redirect test. Это не подтверждение живых Telegram host операций или внешних HTTPS сервисов.

@@ -19,7 +19,7 @@ atarustia is a Telegram userbot. Send commands from your own account and use an 
 
 ## Quick start
 
-You'll need Git, Rust 1.89 or later, and a C compiler.
+You'll need Linux, Git, Rust 1.89 or later, and a C compiler.
 
 ```sh
 git clone https://github.com/qhozek/atarustia.git

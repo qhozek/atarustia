@@ -514,16 +514,11 @@ impl DependencyPlan {
         ])
         .arg(constraints)
         .args(&self.missing)
-        .env(
-            "PIP_CONFIG_FILE",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
+        .env("PIP_CONFIG_FILE", "/dev/null")
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000);
         cmd
     }
 }
@@ -996,11 +991,7 @@ async fn python_dependency_install_uses_an_isolated_venv_offline() -> Result<()>
         .status()
         .await?;
     ensure!(status.success(), "temporary test venv failed");
-    let executable = env.join(if cfg!(windows) {
-        "Scripts/python.exe"
-    } else {
-        "bin/python"
-    });
+    let executable = env.join("bin/python");
     let file = std::fs::File::create(root.join("atarustia_fixture-1.0-py3-none-any.whl"))?;
     let mut archive = zip::ZipWriter::new(file);
     for (name, data) in [

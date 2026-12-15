@@ -8,22 +8,12 @@
 
 Нужны Rust 1.89+ и обычный CPython с GIL, заголовками и библиотекой для линковки.
 Запускайте из каталога `spikes/python` в отдельном доверенном venv.
-В Linux проверялся Python 3.12, в Windows x64 — 3.14.
-
-Linux
+В CI на Linux проверяются Python 3.12 и 3.14.
 
 ```sh
 python3.12 -m venv .venv
 .venv/bin/python -m pip install --only-binary=:all: -r requirements.txt
 .venv/bin/python check.py
-```
-
-Windows PowerShell
-
-```powershell
-py -3.14 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --only-binary=:all: -r requirements.txt
-.\.venv\Scripts\python.exe check.py
 ```
 
 `check.py` собирает release с `PYO3_PYTHON`, запускает три отдельных процесса и ограничивает

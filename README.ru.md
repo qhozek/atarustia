@@ -19,7 +19,7 @@
 
 ## Запуск
 
-Нужны Git, Rust 1.89+ и компилятор C. [Установка на Linux и Windows, Docker и systemd](docs/SETUP.md).
+Нужны Linux, Git, Rust 1.89+ и компилятор C. [Установка, Docker и systemd](docs/SETUP.md).
 
 ```sh
 git clone https://github.com/qhozek/atarustia.git

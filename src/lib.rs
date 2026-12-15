@@ -1,3 +1,6 @@
+#[cfg(windows)]
+compile_error!("Native Windows is unsupported. Build Atarustia on Linux or inside WSL.");
+
 pub mod access;
 pub mod accounts;
 pub mod api_protection;
