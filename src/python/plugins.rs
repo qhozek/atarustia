@@ -10,9 +10,14 @@ use std::{
 
 pub const LIMIT: usize = 5 * 1024 * 1024;
 
+pub(crate) type LibraryConfigs =
+    std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, Manifest>>>;
+
 #[derive(Clone, serde::Deserialize)]
 pub(crate) struct Plugin {
     pub manifest: Manifest,
+    #[serde(skip)]
+    pub(crate) libraries: LibraryConfigs,
     #[serde(default)]
     has_loops: bool,
     #[serde(default)]
@@ -134,8 +139,8 @@ async fn call_with_events(
     source: &str,
     msg: Option<MessageData>,
     origin: Option<&Message>,
-) -> Result<(String, u8)> {
-    let (output, events) = submit(ctx, action, token, source, msg, None, origin).await?;
+) -> Result<(String, u8, LibraryConfigs)> {
+    let (output, events, libraries) = submit(ctx, action, token, source, msg, None, origin).await?;
     if matches!(action, "watch" | "edited" | "command" | "callback")
         && let Some(p) = ctx
             .modules
@@ -153,7 +158,7 @@ async fn call_with_events(
             ctx.logs.redact(crate::output::censor(error, &ctx.secrets))
         );
     }
-    Ok((output.result.unwrap_or_default(), events))
+    Ok((output.result.unwrap_or_default(), events, libraries))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -211,7 +216,9 @@ async fn install_source(
         } else {
             "install"
         };
-        let (status, events) = call_with_events(ctx, action, token, "", None, None).await?;
+        let (status, events, libraries) =
+            call_with_events(ctx, action, token, "", None, None).await?;
+        plugin.libraries = libraries;
         plugin.events = events;
         if !status.is_empty() {
             plugin.suspended = Some(
@@ -423,7 +430,7 @@ pub async fn command(
         p.token == revision,
         "module changed during permission check"
     );
-    let (config, _) =
+    let (config, _, _) =
         call_with_events(ctx, "command", p.token, name, Some(snapshot(m)), Some(m)).await?;
     drop(_guard);
     if !config.is_empty() {
@@ -1055,7 +1062,9 @@ class SecondMod(loader.Module):
         assert self.allmodules.dispatch("sam")[1] == first.commands["sample"]
         assert self.lookup("missing") is False
         lib = await self.import_lib("https://example.invalid/lib.py")
+        self.lib = lib
         assert self.lookup("DoubleLib") is lib and lib.double(3) == 6
+        assert lib.config["factor"] == 2
         if not self.get("tried"):
             self.set("tried", True)
             raise loader.SelfSuspend("retry later")
@@ -1067,13 +1076,29 @@ class SecondMod(loader.Module):
     @loader.pm
     @loader.group_admin
     async def secondcmd(self, msg):
-        self.set("ran", True)
+        self.set("ran", self.lib.double(3))
+        self.lib.config["factor"] = 5
 "#;
     let digest = crate::modules::digest(b"https://example.invalid/lib.py");
     let path = directory(ctx)
         .join("libraries")
         .join(format!("{digest}.py"));
-    storage::atomic_write(&path, b"from .. import loader\nclass DoubleLib(loader.Library):\n    def double(self, x): return 2*x\n").unwrap();
+    let library = r#"from .. import loader
+class DoubleLib(loader.Library):
+    version = (1,)
+    async def on_lib_update(self, new):
+        self._lib_set("updated", new.version[0])
+    async def init(self):
+        self._lib_set("starts", self._lib_get("starts", 0) + 1)
+        self.config = loader.LibraryConfig(
+            loader.ConfigValue("factor", 2, "Multiplier",
+                validator=loader.validators.Integer(minimum=1), on_change=self.changed))
+    async def changed(self):
+        self._lib_set("changed", self.config["factor"])
+    def double(self, x):
+        return self.config["factor"] * x
+"#;
+    storage::atomic_write(&path, library.as_bytes()).unwrap();
     let rejected = source.replace("SelfSuspend", "SelfUnload");
     assert!(
         install(ctx, &rejected, None)
@@ -1116,12 +1141,95 @@ class SecondMod(loader.Module):
         .await
         .unwrap();
     assert_eq!(ctx.db.get("SecondMod", "edited"), 7);
+    let list = crate::config_ui::modules(ctx).unwrap();
+    let lib = list.iter().find(|m| m.name == "DoubleLib").unwrap();
+    assert_eq!(lib.kind, "library");
+    assert_eq!(lib.docs["factor"], "Multiplier");
+    assert_eq!(lib.defaults["factor"], 2);
+    assert!(crate::screens::set_config(ctx, "DoubleLib", "factor", 0.into()).is_err());
+    crate::config_ui::fast_config(ctx, "DoubleLib factor 4", None).unwrap();
+    assert_eq!(ctx.db.get("DoubleLib", "__config__")["factor"], 4);
     assert_eq!(lookup(ctx, "Second").unwrap().events, 0);
-    call(ctx, "command", token, "second", Some(msg))
+    call(ctx, "command", token, "second", Some(msg.clone()))
         .await
         .unwrap();
-    assert_eq!(ctx.db.get("SecondMod", "ran"), true);
+    assert_eq!(ctx.db.get("SecondMod", "ran"), 12);
+    assert_eq!(ctx.db.get("DoubleLib", "changed"), 5);
+    assert_eq!(ctx.db.get("DoubleLib", "__config__")["factor"], 5);
+    let consumer = r#"from .. import loader
+class ConsumerMod(loader.Module):
+    strings = {"name":"Consumer"}
+    async def client_ready(self):
+        self.lib = await self.import_lib("https://example.invalid/lib.py")
+        assert self.lib.config["factor"] == 5
+    async def productcmd(self, msg):
+        self.set("answer", self.lib.double(3))
+"#;
+    let starts = ctx.db.get("DoubleLib", "starts");
+    install(ctx, consumer, None).await.unwrap();
+    assert_eq!(ctx.db.get("DoubleLib", "starts"), starts);
+    assert_eq!(
+        crate::config_ui::modules(ctx)
+            .unwrap()
+            .iter()
+            .filter(|m| m.name == "DoubleLib")
+            .count(),
+        1
+    );
+    assert!(
+        crate::screens::config(ctx, "")
+            .unwrap()
+            .text
+            .contains("DoubleLib")
+    );
+    assert!(
+        crate::screens::config(ctx, "DoubleLib factor")
+            .unwrap()
+            .text
+            .contains("Multiplier")
+    );
+    // A newer revision updates existing users even after its importer unloads.
+    let v2 = library
+        .replace("version = (1,)", "version = (2,)")
+        .replace("Multiplier", "New multiplier")
+        .replace("return self.config", "return 1 + self.config");
+    let digest = crate::modules::digest(b"https://example.invalid/v2.py");
+    storage::atomic_write(&path.with_file_name(format!("{digest}.py")), v2.as_bytes()).unwrap();
+    let upgrade = consumer
+        .replace("Consumer", "Upgrade")
+        .replace("lib.py", "v2.py")
+        .replace("productcmd", "upgradeproductcmd");
+    install(ctx, &upgrade, None).await.unwrap();
+    assert_eq!(ctx.db.get("DoubleLib", "updated"), 2);
+    remove(ctx, "Upgrade").await.unwrap();
+    assert!(
+        crate::screens::config(ctx, "DoubleLib factor")
+            .unwrap()
+            .text
+            .contains("New multiplier")
+    );
+    let consumer_token = lookup(ctx, "Consumer").unwrap().token;
+    call(ctx, "command", consumer_token, "product", Some(msg))
+        .await
+        .unwrap();
+    assert_eq!(ctx.db.get("ConsumerMod", "answer"), 16);
     remove(ctx, "Second").await.unwrap();
+    assert_eq!(
+        crate::screens::config_data(ctx, "DoubleLib").unwrap().0["factor"],
+        5
+    );
+    remove(ctx, "Consumer").await.unwrap();
+    assert!(crate::screens::config_data(ctx, "DoubleLib").is_err());
+    install(ctx, consumer, None).await.unwrap();
+    assert_ne!(ctx.db.get("DoubleLib", "starts"), starts);
+    assert_eq!(
+        crate::screens::config_data(ctx, "DoubleLib").unwrap().0["factor"],
+        5
+    );
+    crate::screens::apply_config(ctx, "DoubleLib", "factor", None, true).unwrap();
+    assert_eq!(ctx.db.get("DoubleLib", "__config__")["factor"], 2);
+    remove(ctx, "Consumer").await.unwrap();
+    assert!(crate::screens::config_data(ctx, "DoubleLib").is_err());
 }
 
 #[cfg(test)]

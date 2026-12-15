@@ -132,6 +132,29 @@ impl Bridge {
     }
 }
 
+// Python retains only a plugin's schemas, never the invocation or Telegram client.
+#[pyclass(frozen)]
+struct LibraryCatalog(super::plugins::LibraryConfigs);
+
+#[pymethods]
+impl LibraryCatalog {
+    fn register(&self, metadata: &str) -> PyResult<()> {
+        let manifest: crate::modules::Manifest = serde_json::from_str(metadata)
+            .map_err(|_| PyValueError::new_err("invalid library configuration"))?;
+        if !manifest.name.ends_with("Lib")
+            || manifest.name.len() > 128
+            || !manifest.config.is_object()
+        {
+            return Err(PyValueError::new_err("invalid library registration"));
+        }
+        self.0
+            .lock()
+            .unwrap()
+            .insert(manifest.name.clone(), manifest);
+        Ok(())
+    }
+}
+
 #[pymethods]
 impl Bridge {
     #[getter]
@@ -162,6 +185,11 @@ impl Bridge {
         }
         self.seen.lock().unwrap().insert(chat, id);
         Ok(())
+    }
+
+    #[getter]
+    fn library_configs(&self) -> LibraryCatalog {
+        LibraryCatalog(self.library_configs.clone())
     }
 
     fn library_source(&self, py: Python<'_>, url: &str) -> PyResult<String> {

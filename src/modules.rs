@@ -890,6 +890,22 @@ impl Registry {
         manifests.collect()
     }
 
+    /// Libraries belong to their importing plugins and never expose commands.
+    pub(crate) fn config_manifests(&self) -> Vec<(&'static str, Manifest)> {
+        let external = self.manifests().into_iter().map(|m| ("external", m));
+        #[cfg(feature = "python")]
+        let external = {
+            let mut libraries = BTreeMap::new();
+            for plugin in self.python.values() {
+                for (name, lib) in plugin.libraries.lock().unwrap().iter() {
+                    libraries.entry(name.clone()).or_insert_with(|| lib.clone());
+                }
+            }
+            external.chain(libraries.into_values().map(|lib| ("library", lib)))
+        };
+        external.collect()
+    }
+
     pub(crate) fn python_module(&self, name: &str) -> Option<(String, Permission, u64)> {
         #[cfg(feature = "python")]
         return self.python.values().find_map(|p| {

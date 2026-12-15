@@ -114,9 +114,13 @@ class InfiniteLoop:
                 if instance.client._bridge.cancelled() or clause and not instance.get(clause, False):
                     break
                 try:
+                    if getattr(instance, "_libraries", None):
+                        await instance._sync_libraries()
                     await self.func(instance, *args, **kwargs)
                     if hasattr(instance, "config"):
                         await instance.config.flush()
+                    if getattr(instance, "_libraries", None):
+                        await instance._sync_libraries(refresh=False)
                 except StopLoop:
                     break
                 except Exception as exc:

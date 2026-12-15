@@ -198,19 +198,31 @@ pub fn config_data(ctx: &Context, module: &str) -> Result<ConfigData> {
             ]),
         ));
     }
-    let package = ctx
+    let (kind, package) = ctx
         .modules
         .lock()
         .unwrap()
-        .manifests()
+        .config_manifests()
         .into_iter()
-        .find(|p| p.name == module)
+        .find(|(_, p)| p.name == module)
         .context("unknown module")?;
+    let values = configured_values(ctx, &package, kind);
+    Ok((values, package.config, package.validators))
+}
+
+pub(crate) fn configured_values(
+    ctx: &Context,
+    package: &crate::modules::Manifest,
+    kind: &str,
+) -> Value {
     let mut values = package.config.clone();
-    if let Some(saved) = saved_config(ctx, module).as_object() {
+    if let Some(saved) = saved_config(ctx, &package.name).as_object() {
         for (k, v) in saved {
-            values[k] = v.clone();
+            // An upgraded library may have removed a previously hidden option.
+            if kind != "library" || values.get(k).is_some() {
+                values[k] = v.clone();
+            }
         }
     }
-    Ok((values, package.config, package.validators))
+    values
 }

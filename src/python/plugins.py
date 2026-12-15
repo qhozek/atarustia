@@ -10,6 +10,7 @@ import importlib.metadata
 import shutil
 import inspect
 import json
+import os
 import re
 import shlex
 import sys
@@ -204,6 +205,11 @@ class ModuleConfig(dict):
         while self._pending:
             await self._pending.pop(0)()
 
+    def metadata(self):
+        return dict(config={k: self.getdef(k) for k in self},
+                    config_docs={k: self.getdoc(k) for k in self},
+                    validators={k: v.validator for k, v in self._config.items() if v.validator})
+
     def getdef(self, key):
         return self._config[key].default
 
@@ -363,11 +369,15 @@ class Module:
         try:
             if not url.startswith("https://"):
                 raise ValueError("library requires an HTTPS URL")
-            for lib in [*self._libraries.values(), *self.allmodules.libraries]:
-                if lib.source_url == url:
-                    self._libraries[url] = lib
-                    return lib
+            if url in self._libraries:
+                return self._libraries[url]
             bridge = self.client._bridge
+            for lib in self.allmodules.libraries:
+                if lib.source_url == url:
+                    if hasattr(lib, "config"):
+                        load_options(lib)
+                        await lib.config.flush()
+                    return self._attach_library(url, lib)
             source = await asyncio.to_thread(bridge.library_source, url)
             if missing := preflight(source):
                 raise ImportError("missing library dependencies: " + ", ".join(missing))
@@ -386,8 +396,22 @@ class Module:
                 lib = classes[0]()
                 lib.name, lib.source_url = type(lib).__name__, url
                 lib._libraries, lib._commands = {}, {}
-                bind(lib, self)
-                await hook(lib, "init")
+                lib._pending_updates = None
+                old = self.lookup(lib.name)
+                if old and not isinstance(old, Library):
+                    raise ImportError("library name conflicts with a module")
+                if old and not newer_library(lib, old):
+                    lib = old
+                else:
+                    bind(lib, self, load_config=False)
+                    if hasattr(lib, "init") and not callable(lib.init):
+                        raise TypeError("library init must be callable")
+                    await hook(lib, "init")
+                    if hasattr(lib, "config") and not isinstance(lib.config, ModuleConfig):
+                        raise TypeError("expected loader.LibraryConfig")
+                    load_options(lib)
+                    if old and callable(getattr(old, "on_lib_update", None)):
+                        await old.on_lib_update(lib)
                 if bridge.installing:
                     await asyncio.to_thread(bridge.save_library, url, source)
             finally:
@@ -395,17 +419,61 @@ class Module:
                     sys.modules.pop(name, None)
                 else:
                     sys.modules[name] = previous
-            self._libraries[url] = lib
-            self.allmodules.libraries.append(lib)
-            self.allmodules._by_name[lib.name.casefold()] = lib
-            return lib
+            if old and lib is not old:
+                self.allmodules.libraries.remove(old)
+                self._replace_library(old, lib)
+                if self._pending_updates is not None:
+                    self._pending_updates.append((old, lib))
+                else:
+                    self._update_consumers(old, lib)
+            return self._attach_library(url, lib)
         except Exception as exc:
             if suspend_on_error:
                 raise SelfSuspend("Required library is not available or is corrupted.") from exc
             raise
 
+    def _attach_library(self, url, lib):
+        lib._publish(self)
+        self._libraries[url] = lib
+        if lib not in self.allmodules.libraries:
+            self.allmodules.libraries.append(lib)
+            self.allmodules._by_name[lib.name.casefold()] = lib
+        return lib
+
+    def _update_consumers(self, old, new):
+        for owner in self.allmodules.modules:
+            if isinstance(owner, Module) and owner is not self:
+                owner._replace_library(old, new)
+
+    def _replace_library(self, old, new):
+        for url, saved in self._libraries.items():
+            if saved is old:
+                new._publish(self)
+                self._libraries[url] = new
+        for key, value in list(vars(self).items()):
+            if value is old:
+                setattr(self, key, new)
+
+    async def _sync_libraries(self, refresh=True):
+        for lib in list(self._libraries.values()):
+            if hasattr(lib, "config"):
+                if refresh:
+                    load_options(lib)
+                await lib.config.flush()
+
+
+def newer_library(new, old):
+    version, previous = getattr(new, "version", None), getattr(old, "version", None)
+    return isinstance(version, tuple) and (not isinstance(previous, tuple) or version > previous)
+
 
 class Library(Module):
+    def _publish(self, owner):
+        if getattr(owner, "_catalog", None) is not None:
+            config = getattr(self, "config", None) or ModuleConfig()
+            owner._catalog.register(json.dumps(dict(
+                name=self.name, description="", **config.metadata()), allow_nan=False))
+
     _lib_get = Module.get
     _lib_set = Module.set
 
@@ -463,14 +531,14 @@ def configure():
     inline.botapi.InlineQuery = ui.InlineQuery
     inline.botapi.CallbackQuery = ui.InlineCall
     inline.screens = sys.modules["ataraxia.inline.screens"] = ui.screens
-    api_types = package("ataraxia.types", StopLoop=loops.StopLoop, Module=Module, Library=Library)
+    api_types = package("ataraxia.types", StopLoop=loops.StopLoop, Module=Module, Library=Library, LibraryConfig=ModuleConfig)
     modules = package("ataraxia.modules", __path__=[])
     libraries = package("ataraxia.libraries", __path__=[])
     package("ataraxia", __path__=[], modules=modules, types=api_types, inline=inline, libraries=libraries, loader=loader, utils=utils,
             validators=validators)
 
 
-def bind(instance, executor):
+def bind(instance, executor, *, load_config=True):
     instance.client = instance._client = executor.client
     if not hasattr(instance, "inline"):
         instance.inline = ui.InlineManager(instance)
@@ -480,16 +548,30 @@ def bind(instance, executor):
     cls = type(instance)
     instance.strings = Strings(cls.strings)
     instance.strings.update(getattr(cls, "strings_" + lang, {}))
+    if load_config:
+        load_options(instance)
+
+
+def load_options(instance):
+    cls = type(instance)
     if hasattr(instance, "config"):
         saved = instance.db.get(cls.__name__, "__config__", None)
         if saved is None:
             saved = instance.db.get(instance.name, "__config__", {})
         config = instance.config
         initialized = hasattr(config, "_bridge")
-        config._bridge = executor.client._bridge
+        config._bridge = instance.client._bridge
         config._name = cls.__name__
         for key in config:
-            value = config._checked(key, saved.get(key, config.getdef(key)))
+            default = config.getdef(key)
+            if isinstance(instance, Library) and key not in saved:
+                default = os.environ.get(f"{cls.__name__}.{key}") or default
+            try:
+                value = config._checked(key, saved.get(key, default))
+            except ValueError:
+                if not isinstance(instance, Library):
+                    raise
+                value = config.getdef(key)
             config._changed(key, value, notify=initialized)
 
 
@@ -606,6 +688,7 @@ async def prepare(key, source, executor, origin="<file>"):
         cls, = classes
         instance = cls()
         instance._commands, instance._libraries = {}, {}
+        instance._pending_updates = []
         instance.inline_handlers = {}
         instance._loops = []
         instance.__origin__ = origin
@@ -661,9 +744,7 @@ async def prepare(key, source, executor, origin="<file>"):
                 instance.strings.get("_cmd_doc_" + k)
                 or getattr(v, "filters", {}).get(lang + "_doc") or inspect.getdoc(v) or ""))
                       for k, v in commands.items()],
-            config={k: config.getdef(k) for k in config},
-            config_docs={k: config.getdoc(k) for k in config},
-            validators={k: v.validator for k, v in config._config.items() if v.validator}))
+            **config.metadata()))
         encoded = json.dumps(data, allow_nan=False)
         _instances[key] = instance, commands, watchers
         return encoded
@@ -690,6 +771,11 @@ async def dispatch(executor, action, token, source, message):
         if action == "discard":
             return
         bind(instance, executor)
+        if action in ("install", "restore"):
+            instance._catalog = getattr(instance.client._bridge, "library_configs", None)
+            for lib in instance._libraries.values():
+                lib._publish(instance)
+        await instance._sync_libraries()
         config = getattr(instance, "config", None)
         if config is not None:
             await config.flush()
@@ -707,6 +793,11 @@ async def dispatch(executor, action, token, source, message):
             _can_invoke.reset(scope)
         if config is not None:
             await config.flush()
+        await instance._sync_libraries(refresh=False)
+        if action in ("install", "restore"):
+            for old, new in instance._pending_updates:
+                instance._update_consumers(old, new)
+            instance._pending_updates = None
         return result
     finally:
         if action in ("unload", "discard"):

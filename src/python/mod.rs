@@ -52,6 +52,7 @@ struct Bridge {
     active_plugins: Vec<u64>,
     seen: Arc<std::sync::Mutex<crate::dispatcher::Seen>>,
     libraries: PathBuf,
+    library_configs: plugins::LibraryConfigs,
     allow_library_fetch: bool,
     #[pyo3(get)]
     inline_ready: bool,
@@ -179,7 +180,7 @@ async fn evaluate(
         message.4 && message.2 == Some(ctx.owner),
         "Python requires the account owner"
     );
-    let (output, _) = submit(ctx, "eval", 0, source, Some(message), reply, None).await?;
+    let (output, _, _) = submit(ctx, "eval", 0, source, Some(message), reply, None).await?;
     let redact = |value| ctx.logs.redact(crate::output::censor(value, &ctx.secrets));
     Ok(Evaluation {
         source: redact(output.source),
@@ -197,7 +198,7 @@ async fn submit(
     message: Option<MessageData>,
     reply: Option<MessageData>,
     origin: Option<&Message>,
-) -> Result<(Evaluation, u8)> {
+) -> Result<(Evaluation, u8, plugins::LibraryConfigs)> {
     let queue = sender()?;
     let cancel = if matches!(action, "unload" | "discard") {
         CancellationToken::new()
@@ -210,14 +211,16 @@ async fn submit(
         .into_iter()
         .map(|m| (m.name, m.commands.into_iter().map(|c| c.name).collect()))
         .collect();
-    let active_plugins = ctx
-        .modules
-        .lock()
-        .unwrap()
-        .python
-        .values()
-        .map(|p| p.token)
-        .collect();
+    let (active_plugins, library_configs) = {
+        let registry = ctx.modules.lock().unwrap();
+        let plugins = registry.python.values();
+        let configs = plugins
+            .clone()
+            .find(|p| p.token == token)
+            .map(|p| p.libraries.clone())
+            .unwrap_or_default();
+        (plugins.map(|p| p.token).collect(), configs)
+    };
     let (result, mut rx) = oneshot::channel();
     let (forms, mut requests) = mpsc::channel::<inline::Request>(1);
     let inline_ready = ctx.bot.read().await.is_some();
@@ -228,6 +231,7 @@ async fn submit(
                 prefix: ctx.db.prefix(),
                 language: ctx.db.language(),
                 active_plugins,
+                library_configs: library_configs.clone(),
                 seen: ctx.seen.clone(),
                 libraries: plugins::directory(ctx).join("libraries"),
                 allow_library_fetch: action == "install",
@@ -272,7 +276,7 @@ async fn submit(
         received = tokio::time::timeout(Duration::from_secs(30), run) => received
             .map_err(|_| anyhow!("Python timeout; synchronous code may still be running"))???,
     };
-    Ok(output)
+    Ok((output.0, output.1, library_configs))
 }
 
 pub(crate) async fn command(
